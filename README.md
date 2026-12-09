@@ -1,6 +1,49 @@
+<div align="center">
+
+<img src="assets/brand/rockshot-icon-1024.png" width="88" height="88" alt="Rockshot Icon" />
+
 # Rockshot for Linux
 
-Screenshot, SkiaSharp annotation, offline OCR, Bob-style screenshot translation, composer studio, screen recording, and unified clipboard library for Linux (X11 & Wayland).
+**截下来的，复制过的，都找得到。**  
+*Everything you captured or copied, one shortcut away — now on Linux (X11 & Wayland).*
+
+<p>
+  <a href="https://github.com/joeseesun/rockshot-linux/releases/latest"><img alt="Download Latest Release" src="https://img.shields.io/github/v/release/joeseesun/rockshot-linux?label=Download%20.deb%20%2F%20tar.gz&style=flat-square&color=111827" /></a>
+  <a href="https://rockshot.qiaomu.ai/download/#linux"><img alt="Official Website" src="https://img.shields.io/badge/Website-rockshot.qiaomu.ai-111827?style=flat-square" /></a>
+  <a href="https://github.com/joeseesun/rockshot-linux/actions/workflows/ci.yml"><img alt="Ubuntu CI" src="https://img.shields.io/github/actions/workflow/status/joeseesun/rockshot-linux/ci.yml?label=Ubuntu%20Xvfb%20CI&style=flat-square" /></a>
+  <a href="LICENSE"><img alt="BSD-3-Clause" src="https://img.shields.io/badge/License-BSD--3--Clause-475569?style=flat-square" /></a>
+</p>
+
+</div>
+
+---
+
+## Download (v0.6.3)
+
+| Package | Arch | Size | Download |
+| :--- | :--- | :--- | :--- |
+| Debian / Ubuntu `.deb` | `x86_64` (`amd64`) | 55.5 MB | [rockshot_0.6.3_amd64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.3/rockshot_0.6.3_amd64.deb) |
+| Debian / Ubuntu `.deb` | `arm64` (`aarch64`) | 52.9 MB | [rockshot_0.6.3_arm64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.3/rockshot_0.6.3_arm64.deb) |
+| Portable `.tar.gz` | `x86_64` | 69.1 MB | [rockshot-0.6.3-linux-x64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.3/rockshot-0.6.3-linux-x64.tar.gz) |
+| Portable `.tar.gz` | `arm64` | 66.6 MB | [rockshot-0.6.3-linux-arm64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.3/rockshot-0.6.3-linux-arm64.tar.gz) |
+| Checksums | — | — | [SHA256SUMS.txt](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.3/SHA256SUMS.txt) |
+
+### Quick Install (Ubuntu / Debian)
+```bash
+curl -LO https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.3/rockshot_0.6.3_amd64.deb
+sudo apt install ./rockshot_0.6.3_amd64.deb
+```
+
+Optional runtime tools for full X11/Wayland capture, offline OCR, and screen recording:
+```bash
+# X11
+sudo apt install xclip scrot xdotool tesseract-ocr tesseract-ocr-chi-sim ffmpeg libnotify-bin
+
+# Wayland (wlroots / KDE / GNOME)
+sudo apt install wl-clipboard grim wf-recorder tesseract-ocr tesseract-ocr-chi-sim ffmpeg libnotify-bin
+```
+
+---
 
 ## Highlights
 - **Capture**: Fullscreen, frozen-screen area selection (dual-contrast crosshair + 8× pixel magnifier with `C`/`X`/`Space`/`T`), active window snap, delayed capture, scrolling capture, color picker, screen measure.
@@ -9,16 +52,16 @@ Screenshot, SkiaSharp annotation, offline OCR, Bob-style screenshot translation,
 - **Bob-Style Translate & AI Ecosystem**: Free Google + relay fallback, Bilibili Index-Translate 35B, OpenAI/Anthropic/Gemini/local AI (Magpie, Ollama, LM Studio, MLX, vLLM) live probe, PKCE S256 browser OAuth (TokenDance, OpenRouter, Codex, ChatGPT), and Neural TTS.
 - **Clipboard Library**: Unified clipboard + capture feed, 7 clip kinds, file families, SHA-256 dedup, slash smart search (`/shot /code /color /fav /today`), privacy guards & password manager exclusion, 12 text transforms, Copy for AI / Markdown, and FIFO/LIFO Paste Stack.
 - **Super Pin, Recording & Cloud Share**: Borderless topmost Pin windows (`25%–400%`, pixel grid, instant OCR, right-edge Pin Shelf), FFmpeg/PipeWire MP4 & streaming GIF recording with muted-mic & discard guards, and Cloud Share (S3/R2 SigV4, WebDAV, Imgbb, Custom HTTP).
+- **X11 & Wayland Ready**: Native X11 global hotkeys, window snap, and auto-paste; Wayland sessions support `grim`/`wl-clipboard`/`wf-recorder` and one-click CLI shortcut binding (`rockshot capture area`, `rockshot open clipboard`, etc.) in GNOME / KDE / Hyprland settings.
 
-## Build & Run
+## Build from Source
 ```bash
 dotnet test tests/Rockshot.Core.Tests -c Release
-dotnet publish src/Rockshot.App/Rockshot.App.csproj -c Release -r linux-x64 --self-contained true -o publish/linux-x64
-./publish/linux-x64/rockshot --selftest ./selftest
-```
-
-## Packaging
-```bash
-chmod +x packaging/build-deb.sh packaging/build-appimage.sh packaging/install.sh
+chmod +x packaging/build-deb.sh packaging/install.sh
 ./packaging/build-deb.sh amd64
 ```
+
+## Companion Editions
+- **macOS (Primary)**: [joeseesun/rockshot](https://github.com/joeseesun/rockshot)
+- **Windows 10/11**: [joeseesun/rockshot-windows](https://github.com/joeseesun/rockshot-windows)
+- **Website**: [rockshot.qiaomu.ai](https://rockshot.qiaomu.ai)
