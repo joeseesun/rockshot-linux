@@ -173,11 +173,11 @@ public sealed class LinuxClipboardBackend
     {
         var bytes = Encoding.UTF8.GetBytes(text);
         if (caps.IsWayland && ProcessRunner.Has("wl-copy"))
-            return ProcessRunner.RunAsync("wl-copy", ["--type", "text/plain;charset=utf-8"], 2500, bytes).GetAwaiter().GetResult().ExitCode == 0;
+            return ProcessRunner.WriteStdinDetached("wl-copy", ["--type", "text/plain;charset=utf-8"], bytes);
         if (ProcessRunner.Has("xclip"))
-            return ProcessRunner.RunAsync("xclip", ["-i", "-selection", "clipboard", "-t", "text/plain;charset=utf-8"], 2500, bytes).GetAwaiter().GetResult().ExitCode == 0;
+            return ProcessRunner.WriteStdinDetached("xclip", ["-i", "-selection", "clipboard", "-t", "text/plain;charset=utf-8"], bytes);
         if (OperatingSystem.IsMacOS() && ProcessRunner.Has("pbcopy"))
-            return ProcessRunner.RunAsync("pbcopy", [], 2500, bytes).GetAwaiter().GetResult().ExitCode == 0;
+            return ProcessRunner.WriteStdinDetached("pbcopy", [], bytes);
         return false;
     }
 
@@ -185,18 +185,18 @@ public sealed class LinuxClipboardBackend
     {
         var bytes = Encoding.UTF8.GetBytes(html);
         if (caps.IsWayland && ProcessRunner.Has("wl-copy"))
-            return ProcessRunner.RunAsync("wl-copy", ["--type", "text/html"], 2500, bytes).GetAwaiter().GetResult().ExitCode == 0;
+            return ProcessRunner.WriteStdinDetached("wl-copy", ["--type", "text/html"], bytes);
         if (ProcessRunner.Has("xclip"))
-            return ProcessRunner.RunAsync("xclip", ["-i", "-selection", "clipboard", "-t", "text/html"], 2500, bytes).GetAwaiter().GetResult().ExitCode == 0;
+            return ProcessRunner.WriteStdinDetached("xclip", ["-i", "-selection", "clipboard", "-t", "text/html"], bytes);
         return WriteText(plainFallback);
     }
 
     public bool WriteImagePng(byte[] pngBytes)
     {
         if (caps.IsWayland && ProcessRunner.Has("wl-copy"))
-            return ProcessRunner.RunAsync("wl-copy", ["--type", "image/png"], 3000, pngBytes).GetAwaiter().GetResult().ExitCode == 0;
+            return ProcessRunner.WriteStdinDetached("wl-copy", ["--type", "image/png"], pngBytes, 3000);
         if (ProcessRunner.Has("xclip"))
-            return ProcessRunner.RunAsync("xclip", ["-i", "-selection", "clipboard", "-t", "image/png"], 3000, pngBytes).GetAwaiter().GetResult().ExitCode == 0;
+            return ProcessRunner.WriteStdinDetached("xclip", ["-i", "-selection", "clipboard", "-t", "image/png"], pngBytes, 3000);
         return false;
     }
 
@@ -205,9 +205,9 @@ public sealed class LinuxClipboardBackend
         var uriList = string.Join("\r\n", paths.Select(p => new Uri(Path.GetFullPath(p)).AbsoluteUri)) + "\r\n";
         var bytes = Encoding.UTF8.GetBytes(uriList);
         if (caps.IsWayland && ProcessRunner.Has("wl-copy"))
-            return ProcessRunner.RunAsync("wl-copy", ["--type", "text/uri-list"], 2500, bytes).GetAwaiter().GetResult().ExitCode == 0;
+            return ProcessRunner.WriteStdinDetached("wl-copy", ["--type", "text/uri-list"], bytes);
         if (ProcessRunner.Has("xclip"))
-            return ProcessRunner.RunAsync("xclip", ["-i", "-selection", "clipboard", "-t", "text/uri-list"], 2500, bytes).GetAwaiter().GetResult().ExitCode == 0;
+            return ProcessRunner.WriteStdinDetached("xclip", ["-i", "-selection", "clipboard", "-t", "text/uri-list"], bytes);
         return false;
     }
 

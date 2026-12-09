@@ -58,11 +58,11 @@ public static class ProcessRunner
                 proc.StandardInput.Close();
             }
 
-            var outTask = proc.StandardOutput.ReadToEndAsync(ct);
-            var errTask = proc.StandardError.ReadToEndAsync(ct);
-
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
             linked.CancelAfter(timeoutMs);
+            var outTask = proc.StandardOutput.ReadToEndAsync(linked.Token);
+            var errTask = proc.StandardError.ReadToEndAsync(linked.Token);
+
             try
             {
                 await proc.WaitForExitAsync(linked.Token).ConfigureAwait(false);
@@ -73,11 +73,56 @@ public static class ProcessRunner
                 return new ProcessResult(-2, "", "timeout");
             }
 
-            return new ProcessResult(proc.ExitCode, await outTask.ConfigureAwait(false), await errTask.ConfigureAwait(false));
+            string stdOut = "", stdErr = "";
+            try
+            {
+                stdOut = await outTask.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+                stdErr = await errTask.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+            }
+            catch { }
+
+            return new ProcessResult(proc.ExitCode, stdOut, stdErr);
         }
         catch (Exception e)
         {
             return new ProcessResult(-1, "", e.Message);
+        }
+    }
+
+    /// <summary>
+    /// 专供 xclip -i / wl-copy 等会 fork 后台选区守护进程的命令使用：
+    /// 不重定向 stdout/stderr 管道，避免子进程继承句柄导致等待 EOF 永久阻塞。
+    /// </summary>
+    public static bool WriteStdinDetached(string fileName, IEnumerable<string> args, byte[] stdinBytes, int timeoutMs = 2500)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(fileName)
+            {
+                RedirectStandardInput = true,
+                RedirectStandardOutput = false,
+                RedirectStandardError = false,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            foreach (var a in args) psi.ArgumentList.Add(a);
+
+            using var proc = Process.Start(psi);
+            if (proc is null) return false;
+
+            proc.StandardInput.BaseStream.Write(stdinBytes, 0, stdinBytes.Length);
+            proc.StandardInput.Close();
+
+            if (!proc.WaitForExit(timeoutMs))
+            {
+                TryKill(proc);
+                return false;
+            }
+            return proc.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
         }
     }
 

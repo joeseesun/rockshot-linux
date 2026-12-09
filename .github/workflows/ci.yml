@@ -44,7 +44,7 @@ jobs:
 
       - name: GUI Self-test under Xvfb
         run: |
-          xvfb-run -a -s "-screen 0 1440x900x24" ./publish/linux-x64/rockshot --selftest "$PWD/selftest"
+          timeout 180 xvfb-run -a -s "-screen 0 1440x900x24" ./publish/linux-x64/rockshot --selftest "$PWD/selftest"
           cat selftest/results.json
 
       - name: Build .deb package
