@@ -1,0 +1,65 @@
+# [POS]: Linux 真机验收：ubuntu-latest 上安装 Xvfb/tesseract/xclip/ffmpeg，跑单测、无界面 CLI 退出码、xvfb-run --selftest 截图与打包验证。
+# [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install Linux desktop runtime & capture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xclip scrot tesseract-ocr tesseract-ocr-eng ffmpeg libnotify-bin libx11-6 libfontconfig1
+
+      - name: Unit tests
+        run: dotnet test tests/Rockshot.Core.Tests -c Release
+
+      - name: Publish linux-x64
+        run: dotnet publish src/Rockshot.App/Rockshot.App.csproj -c Release -r linux-x64 --self-contained true -o publish/linux-x64
+
+      - name: CLI & headless capture checks
+        run: |
+          mkdir -p selftest
+          ./publish/linux-x64/rockshot version
+          set +e
+          ./publish/linux-x64/rockshot capture nonsense
+          CODE=$?
+          set -e
+          if [ "$CODE" -ne 2 ]; then echo "Expected exit 2, got $CODE"; exit 1; fi
+          xvfb-run -a -s "-screen 0 1280x800x24" ./publish/linux-x64/rockshot capture fullscreen -o "$PWD/selftest/cli-capture.png"
+          ls -lh selftest/cli-capture.png
+
+      - name: GUI Self-test under Xvfb
+        run: |
+          xvfb-run -a -s "-screen 0 1440x900x24" ./publish/linux-x64/rockshot --selftest "$PWD/selftest"
+          cat selftest/results.json
+
+      - name: Build .deb package
+        run: |
+          chmod +x packaging/build-deb.sh
+          ./packaging/build-deb.sh amd64
+          ls -lh publish/*.deb
+
+      - name: Upload self-test artifacts
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: linux-selftest
+          path: |
+            selftest/*.png
+            selftest/results.json
+            selftest/data/Logs/
+            publish/*.deb

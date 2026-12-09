@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Rockshot
+GenericName=Screenshot & Clipboard Manager
+Comment=Screenshot, annotation, OCR, Bob-style translation, and clipboard library
+Exec=/usr/bin/rockshot %u
+Icon=ai.qiaomu.rockshot
+Terminal=false
+StartupNotify=false
+Categories=Utility;Graphics;
+MimeType=x-scheme-handler/rockshot;
+Keywords=screenshot;ocr;translate;clipboard;annotate;recording;

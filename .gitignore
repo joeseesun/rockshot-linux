@@ -1,0 +1,10 @@
+bin/
+obj/
+publish/
+selftest/
+.vs/
+*.user
+*.suo
+*.AppImage
+*.deb
+.DS_Store

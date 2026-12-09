@@ -1,0 +1,45 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Run tests
+        run: dotnet test tests/Rockshot.Core.Tests -c Release
+
+      - name: Build linux-x64 & linux-arm64 .deb and tar.gz
+        run: |
+          chmod +x packaging/build-deb.sh
+          ./packaging/build-deb.sh amd64
+          ./packaging/build-deb.sh arm64
+          VERSION="$(grep -oE '<Version>[^<]+' Directory.Build.props | sed 's/<Version>//')"
+          tar -czf "publish/rockshot-${VERSION}-linux-x64.tar.gz" -C publish/linux-x64 .
+          tar -czf "publish/rockshot-${VERSION}-linux-arm64.tar.gz" -C publish/linux-arm64 .
+          (cd publish && sha256sum rockshot_*.deb rockshot-*-linux-*.tar.gz > SHA256SUMS.txt)
+          cat publish/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body_path: publish/SHA256SUMS.txt
+          files: |
+            publish/rockshot_*.deb
+            publish/rockshot-*-linux-*.tar.gz
+            publish/SHA256SUMS.txt

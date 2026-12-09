@@ -1,0 +1,738 @@
+/**
+ * [INPUT]: 依赖 Avalonia、SkiaSharp、Annotate/AnnotateDocument & AnnotateRenderer & MockupWindow、Rockshot.Core（Privacy/Annotate/Media）、Rockshot.Linux（OcrEngine/ImageCodec/ClipboardBackend）
+ * [OUTPUT]: AnnotateWindow（全功能标注编辑器：全套工具与单字母快捷键、富文字与开源中文字体、原位改字、自动敏感信息打码、图像调整、背景美化、旋转翻转、复制/保存/云分享/Mockup）
+ * [POS]: 标注编辑主窗口。
+ * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+ */
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using Rockshot.App.Clipboard;
+using Rockshot.App.Infrastructure;
+using Rockshot.App.Theme;
+using Rockshot.Core.Annotate;
+using Rockshot.Core.Config;
+using Rockshot.Core.Media;
+using Rockshot.Core.Privacy;
+using Rockshot.Linux;
+using SkiaSharp;
+
+namespace Rockshot.App.Annotate;
+
+internal sealed class AnnotateWindow : Window
+{
+    public static Action<string>? Saved { get; set; }
+    public static Func<string>? DefaultDirectory { get; set; }
+    public static Func<string>? WatermarkText { get; set; }
+    public static Action<string>? WatermarkTextUsed { get; set; }
+    public static Action<SKBitmap>? CopyBitmap { get; set; }
+    public static Action<string>? ShareFile { get; set; }
+    public static ClipLibrary? Library { get; set; }
+
+    private static readonly SKColor[] Swatches =
+    [
+        new(0xEF, 0x44, 0x44), new(0xF9, 0x73, 0x16), new(0xEA, 0xB3, 0x08),
+        new(0x22, 0xC5, 0x5E), new(0x3B, 0x82, 0xF6), new(0xA8, 0x55, 0xF7),
+        new(0x0F, 0x17, 0x2A), new(0xFF, 0xFF, 0xFF),
+    ];
+
+    private readonly AnnotateDocument doc;
+    private readonly Image previewImage;
+    private readonly Border canvasFrame;
+    private readonly TextBlock statusLabel;
+    private readonly StackPanel rightInspector;
+    private string? backingPath;
+
+    private AnnotateTool activeTool = AnnotateTool.Rectangle;
+    private SKColor activeColor = Swatches[0];
+    private float activeStrokeWidth = 3.5f;
+    private StrokePattern activePattern = StrokePattern.Solid;
+    private ArrowCurve activeCurve = ArrowCurve.Straight;
+    private RedactStyle activeRedact = RedactStyle.Mosaic;
+    private string activeFontId = "lxgw";
+    private string activeSticker = "zhHighlight";
+
+    private bool dragging;
+    private SKPoint dragStart;
+    private AnnotationItem? liveItem;
+
+    public AnnotateDocument Document => doc;
+
+    public AnnotateWindow(SKBitmap bitmap, string? filePath, AnnotateTool initialTool = AnnotateTool.Rectangle)
+    {
+        doc = new AnnotateDocument(bitmap);
+        backingPath = filePath;
+        activeTool = initialTool;
+
+        Title = filePath is not null ? $"Rockshot — {Path.GetFileName(filePath)}" : "Rockshot Annotate";
+        Width = 1140;
+        Height = 760;
+        MinWidth = 860;
+        MinHeight = 560;
+        Background = Palette.BWindowBg;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+        previewImage = new Image { Stretch = Stretch.Uniform };
+        canvasFrame = new Border
+        {
+            Background = Palette.BSidebarBg,
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12),
+            Child = previewImage,
+        };
+        canvasFrame.PointerPressed += OnCanvasPointerPressed;
+        canvasFrame.PointerMoved += OnCanvasPointerMoved;
+        canvasFrame.PointerReleased += OnCanvasPointerReleased;
+
+        statusLabel = new TextBlock { FontSize = 11.5, Foreground = Palette.BTextMuted, VerticalAlignment = VerticalAlignment.Center };
+        rightInspector = new StackPanel { Spacing = 10, Width = 236 };
+
+        var root = new DockPanel();
+        var topBar = BuildTopToolbar();
+        DockPanel.SetDock(topBar, Dock.Top);
+        var bottomBar = new Border
+        {
+            Padding = new Thickness(14, 7),
+            BorderBrush = Palette.BStroke,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = statusLabel,
+        };
+        DockPanel.SetDock(bottomBar, Dock.Bottom);
+
+        var inspectorPanel = new Border
+        {
+            Width = 260,
+            Background = Palette.BSidebarBg,
+            BorderBrush = Palette.BStroke,
+            BorderThickness = new Thickness(1, 0, 0, 0),
+            Padding = new Thickness(12),
+            Child = new ScrollViewer { Content = rightInspector },
+        };
+        DockPanel.SetDock(inspectorPanel, Dock.Right);
+
+        root.Children.Add(topBar);
+        root.Children.Add(bottomBar);
+        root.Children.Add(inspectorPanel);
+        root.Children.Add(new Border { Padding = new Thickness(14), Child = canvasFrame });
+        Content = root;
+
+        KeyDown += OnEditorKeyDown;
+        RebuildInspector();
+        RefreshCanvas();
+    }
+
+    public static AnnotateWindow Open(SKBitmap bitmap, string? filePath, AnnotateTool tool = AnnotateTool.Rectangle)
+    {
+        var w = new AnnotateWindow(bitmap, filePath, tool);
+        w.Show();
+        return w;
+    }
+
+    public static AnnotateWindow OpenFile(string path, AnnotateTool tool = AnnotateTool.Rectangle) =>
+        Open(ImageCodec.Load(path), path, tool);
+
+    public SKBitmap RenderExport() => AnnotateRenderer.Render(doc, includeBackground: true);
+
+    public void RefreshForTest() => RefreshCanvas();
+
+    public void MarkClean() => doc.Dirty = false;
+
+    public void ApplyAdjustmentsForTest(ImageAdjustments adj)
+    {
+        doc.Commit(() => doc.Adjustments = adj);
+        RefreshCanvas();
+    }
+
+    private Control BuildTopToolbar()
+    {
+        var tools = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        void AddTool(AnnotateTool tool, string label)
+        {
+            var btn = new Button
+            {
+                Content = new TextBlock { Text = label, FontSize = 11.5, Foreground = Palette.BText },
+                Height = 28,
+                Padding = new Thickness(8, 0),
+                Margin = new Thickness(0, 0, 4, 4),
+                CornerRadius = new CornerRadius(6),
+                Background = Palette.BCardBg,
+                BorderBrush = Palette.BStroke,
+                BorderThickness = new Thickness(1),
+            };
+            btn.Click += (_, _) => SelectTool(tool);
+            tools.Children.Add(btn);
+        }
+
+        AddTool(AnnotateTool.Select, "V 选");
+        AddTool(AnnotateTool.Rectangle, "R 框");
+        AddTool(AnnotateTool.FilledRectangle, "F 实");
+        AddTool(AnnotateTool.Ellipse, "O 圆");
+        AddTool(AnnotateTool.Arrow, "A 箭");
+        AddTool(AnnotateTool.Line, "L 线");
+        AddTool(AnnotateTool.Pen, "P 笔");
+        AddTool(AnnotateTool.Highlighter, "H 荧");
+        AddTool(AnnotateTool.Text, "T 字");
+        AddTool(AnnotateTool.Counter, "N 序");
+        AddTool(AnnotateTool.Blur, "B 码");
+        AddTool(AnnotateTool.Spotlight, "S 聚");
+        AddTool(AnnotateTool.Crop, "C 裁");
+        AddTool(AnnotateTool.Magnifier, "M 镜");
+        AddTool(AnnotateTool.Measure, "U 尺");
+        AddTool(AnnotateTool.Stamp, "印章");
+        AddTool(AnnotateTool.InPlaceText, "改字");
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                UiKit.IconButton(Icons.Undo, "Undo (Ctrl+Z)", () => { if (doc.Undo()) RefreshCanvas(); }, size: 28),
+                UiKit.IconButton(Icons.Redo, "Redo (Ctrl+Y)", () => { if (doc.Redo()) RefreshCanvas(); }, size: 28),
+                UiKit.ActionButton("Auto Redact", () => _ = AutoRedactSensitiveAsync(), height: 28),
+                UiKit.ActionButton("Watermark", AddWatermark, height: 28),
+                UiKit.ActionButton("3D Mockup", () => MockupWindow.Open(RenderExport()), height: 28),
+                UiKit.ActionButton(L10n.T("qa.copy"), CopyExport, iconPath: Icons.Copy, height: 28),
+                UiKit.ActionButton(L10n.T("qa.save"), () => _ = SaveAsync(), primary: true, iconPath: Icons.Save, height: 28),
+                UiKit.IconButton(Icons.Cloud, "Cloud Share", ShareExport, size: 28),
+            },
+        };
+
+        return new Border
+        {
+            Padding = new Thickness(12, 8),
+            BorderBrush = Palette.BStroke,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = new DockPanel
+            {
+                Children =
+                {
+                    DockRight(actions),
+                    tools,
+                },
+            },
+        };
+    }
+
+    private void RebuildInspector()
+    {
+        rightInspector.Children.Clear();
+
+        // 颜色与线宽
+        rightInspector.Children.Add(SectionTitle("Color & Stroke"));
+        var colorRow = new WrapPanel();
+        foreach (var c in Swatches)
+        {
+            var col = c;
+            var b = new Button
+            {
+                Width = 24,
+                Height = 24,
+                Margin = new Thickness(0, 0, 6, 6),
+                CornerRadius = new CornerRadius(99),
+                Background = new SolidColorBrush(Color.FromArgb(col.Alpha, col.Red, col.Green, col.Blue)),
+                BorderBrush = col == activeColor ? Palette.BAccent : Palette.BStroke,
+                BorderThickness = new Thickness(col == activeColor ? 2.5 : 1),
+            };
+            b.Click += (_, _) => { activeColor = col; RebuildInspector(); };
+            colorRow.Children.Add(b);
+        }
+        rightInspector.Children.Add(colorRow);
+
+        var widthSlider = new Slider { Minimum = 1, Maximum = 14, Value = activeStrokeWidth };
+        widthSlider.PropertyChanged += (_, e) => { if (e.Property == Slider.ValueProperty) activeStrokeWidth = (float)widthSlider.Value; };
+        rightInspector.Children.Add(widthSlider);
+
+        // 样式快捷切换（虚线/箭头弯曲/打码样式/字体）
+        rightInspector.Children.Add(SectionTitle("Tool Options"));
+        var optRow = new WrapPanel();
+        void Chip(string text, bool on, Action click)
+        {
+            var b = new Button
+            {
+                Content = new TextBlock { Text = text, FontSize = 11, Foreground = on ? Palette.BOnAccent : Palette.BText },
+                Background = on ? Palette.BAccent : Palette.BCardBg,
+                BorderBrush = Palette.BStroke,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(7, 3),
+                Margin = new Thickness(0, 0, 4, 4),
+            };
+            b.Click += (_, _) => { click(); RebuildInspector(); };
+            optRow.Children.Add(b);
+        }
+        foreach (var p in Enum.GetValues<StrokePattern>()) Chip(p.ToString(), activePattern == p, () => activePattern = p);
+        foreach (var r in Enum.GetValues<RedactStyle>()) Chip(r.ToString(), activeRedact == r, () => activeRedact = r);
+        foreach (var c in Enum.GetValues<ArrowCurve>()) Chip($"Arrow:{c}", activeCurve == c, () => activeCurve = c);
+        rightInspector.Children.Add(optRow);
+
+        // 开源中文字体选择器（默认霞鹜文楷）
+        rightInspector.Children.Add(SectionTitle("Font (CJK Priority)"));
+        var fontCombo = new ComboBox
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = FontRegistry.BundledFonts.Select(f => f.Label).ToList(),
+            SelectedIndex = Math.Max(0, FontRegistry.BundledFonts.ToList().FindIndex(f => f.Id == activeFontId)),
+        };
+        fontCombo.SelectionChanged += (_, _) =>
+        {
+            if (fontCombo.SelectedIndex >= 0 && fontCombo.SelectedIndex < FontRegistry.BundledFonts.Count)
+                activeFontId = FontRegistry.BundledFonts[fontCombo.SelectedIndex].Id;
+        };
+        rightInspector.Children.Add(fontCombo);
+
+        // 旋转翻转
+        rightInspector.Children.Add(SectionTitle("Transform"));
+        rightInspector.Children.Add(new WrapPanel
+        {
+            Children =
+            {
+                MarginBtn("↺ 90°", () => { doc.Rotate90(false); RefreshCanvas(); }),
+                MarginBtn("↻ 90°", () => { doc.Rotate90(true); RefreshCanvas(); }),
+                MarginBtn("⇄ Flip H", () => { doc.Flip(true); RefreshCanvas(); }),
+                MarginBtn("⇅ Flip V", () => { doc.Flip(false); RefreshCanvas(); }),
+            },
+        });
+
+        // 背景美化
+        rightInspector.Children.Add(SectionTitle("Background Beautify"));
+        var bgToggle = new CheckBox { Content = "Enable gradient backdrop", IsChecked = doc.Background.Enabled };
+        bgToggle.IsCheckedChanged += (_, _) =>
+        {
+            doc.Commit(() => doc.Background = doc.Background with { Enabled = bgToggle.IsChecked == true });
+            RefreshCanvas();
+        };
+        rightInspector.Children.Add(bgToggle);
+
+        var chromeToggle = new CheckBox { Content = "Window titlebar chrome", IsChecked = doc.Background.WindowChrome };
+        chromeToggle.IsCheckedChanged += (_, _) =>
+        {
+            doc.Commit(() => doc.Background = doc.Background with { WindowChrome = chromeToggle.IsChecked == true });
+            RefreshCanvas();
+        };
+        rightInspector.Children.Add(chromeToggle);
+
+        var gradRow = new WrapPanel();
+        for (var i = 0; i < AnnotateRenderer.Gradients.Length; i++)
+        {
+            var idx = i;
+            var g = AnnotateRenderer.Gradients[i];
+            var b = new Button
+            {
+                Content = new TextBlock { Text = g.Name, FontSize = 10.5, Foreground = Palette.BText },
+                Background = doc.Background.GradientIndex == idx ? Palette.BSelectedBg : Palette.BCardBg,
+                BorderBrush = Palette.BStroke,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(7, 3),
+                Margin = new Thickness(0, 0, 4, 4),
+            };
+            b.Click += (_, _) =>
+            {
+                doc.Commit(() => doc.Background = doc.Background with { Enabled = true, GradientIndex = idx });
+                RebuildInspector();
+                RefreshCanvas();
+            };
+            gradRow.Children.Add(b);
+        }
+        rightInspector.Children.Add(gradRow);
+
+        // 图像调整滤镜
+        rightInspector.Children.Add(SectionTitle("Image Adjust"));
+        var filterWrap = new WrapPanel();
+        foreach (var preset in Enum.GetValues<FilterPreset>())
+        {
+            var p = preset;
+            filterWrap.Children.Add(MarginBtn(p.ToString(), () =>
+            {
+                doc.Commit(() => doc.Adjustments = doc.Adjustments with { Preset = p });
+                RefreshCanvas();
+            }));
+        }
+        rightInspector.Children.Add(filterWrap);
+    }
+
+    private void SelectTool(AnnotateTool tool)
+    {
+        activeTool = tool;
+        statusLabel.Text = $"Tool: {activeTool} · {doc.BaseImage.Width}×{doc.BaseImage.Height} · {doc.Items.Count} annotations";
+    }
+
+    private void RefreshCanvas()
+    {
+        using var rendered = AnnotateRenderer.Render(doc, includeBackground: true);
+        previewImage.Source = SkiaAvaloniaBridge.ToAvaloniaBitmap(rendered);
+        statusLabel.Text = $"Tool: {activeTool} · {rendered.Width}×{rendered.Height} · {doc.Items.Count} items";
+    }
+
+    private SKPoint ToImagePoint(PointerEventArgs e)
+    {
+        var pos = e.GetPosition(previewImage);
+        var w = Math.Max(1.0, previewImage.Bounds.Width);
+        var h = Math.Max(1.0, previewImage.Bounds.Height);
+        return new SKPoint(
+            (float)(pos.X * doc.BaseImage.Width / w),
+            (float)(pos.Y * doc.BaseImage.Height / h));
+    }
+
+    private void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(previewImage).Properties.IsLeftButtonPressed) return;
+        dragStart = ToImagePoint(e);
+        dragging = true;
+
+        switch (activeTool)
+        {
+            case AnnotateTool.Counter:
+                doc.Commit(() => doc.Items.Add(new CounterAnnotation { Center = dragStart, Number = doc.NextCounterNumber(), Color = activeColor }));
+                dragging = false;
+                RefreshCanvas();
+                break;
+
+            case AnnotateTool.Stamp:
+                doc.Commit(() => doc.Items.Add(new StampAnnotation { Center = dragStart, Sticker = activeSticker, Color = activeColor }));
+                dragging = false;
+                RefreshCanvas();
+                break;
+
+            case AnnotateTool.Text:
+                dragging = false;
+                _ = PromptTextAsync(dragStart);
+                break;
+
+            case AnnotateTool.InPlaceText:
+                dragging = false;
+                _ = PromptInPlaceEditAsync(dragStart);
+                break;
+
+            case AnnotateTool.Pen or AnnotateTool.Highlighter:
+                liveItem = new StrokeAnnotation
+                {
+                    Color = activeColor,
+                    StrokeWidth = activeStrokeWidth,
+                    Highlighter = activeTool == AnnotateTool.Highlighter,
+                    Points = [dragStart],
+                };
+                doc.Commit(() => doc.Items.Add(liveItem));
+                break;
+
+            case AnnotateTool.Rectangle or AnnotateTool.FilledRectangle or AnnotateTool.Ellipse or AnnotateTool.Blur or AnnotateTool.Spotlight:
+                liveItem = new BoxAnnotation
+                {
+                    Kind = activeTool switch
+                    {
+                        AnnotateTool.FilledRectangle => BoxKind.FilledRectangle,
+                        AnnotateTool.Ellipse => BoxKind.Ellipse,
+                        AnnotateTool.Blur => BoxKind.Blur,
+                        AnnotateTool.Spotlight => BoxKind.Spotlight,
+                        _ => BoxKind.Rectangle,
+                    },
+                    Rect = SKRect.Create(dragStart.X, dragStart.Y, 1, 1),
+                    Color = activeColor,
+                    StrokeWidth = activeStrokeWidth,
+                    Pattern = activePattern,
+                    Redact = activeRedact,
+                };
+                doc.Commit(() => doc.Items.Add(liveItem));
+                break;
+
+            case AnnotateTool.Arrow or AnnotateTool.Line:
+                liveItem = new LineAnnotation
+                {
+                    A = dragStart,
+                    B = dragStart,
+                    Arrow = activeTool == AnnotateTool.Arrow,
+                    Curve = activeCurve,
+                    Pattern = activePattern,
+                    Color = activeColor,
+                    StrokeWidth = activeStrokeWidth,
+                };
+                doc.Commit(() => doc.Items.Add(liveItem));
+                break;
+
+            case AnnotateTool.Magnifier:
+                liveItem = new MagnifierAnnotation { Source = dragStart, Lens = dragStart, Color = SKColors.White };
+                doc.Commit(() => doc.Items.Add(liveItem));
+                break;
+
+            case AnnotateTool.Measure:
+                liveItem = new MeasureAnnotation { A = dragStart, B = dragStart, Color = activeColor };
+                doc.Commit(() => doc.Items.Add(liveItem));
+                break;
+        }
+    }
+
+    private void OnCanvasPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!dragging || liveItem is null) return;
+        var cur = ToImagePoint(e);
+        switch (liveItem)
+        {
+            case StrokeAnnotation s: s.Points.Add(cur); break;
+            case BoxAnnotation b: b.Rect = new SKRect(dragStart.X, dragStart.Y, cur.X, cur.Y); break;
+            case LineAnnotation l: l.B = cur; break;
+            case MagnifierAnnotation m: m.Lens = cur; break;
+            case MeasureAnnotation ms:
+                // 水平/竖直 6° 自动吸附
+                if (Math.Abs(cur.Y - dragStart.Y) < Math.Abs(cur.X - dragStart.X) * 0.1) cur = new(cur.X, dragStart.Y);
+                else if (Math.Abs(cur.X - dragStart.X) < Math.Abs(cur.Y - dragStart.Y) * 0.1) cur = new(dragStart.X, cur.Y);
+                ms.B = cur;
+                break;
+        }
+        RefreshCanvas();
+    }
+
+    private void OnCanvasPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!dragging) return;
+        dragging = false;
+        if (activeTool == AnnotateTool.Crop)
+        {
+            var end = ToImagePoint(e);
+            var r = SKRectI.Round(AnnotateRenderer.Normalize(new SKRect(dragStart.X, dragStart.Y, end.X, end.Y)));
+            if (r.Width > 16 && r.Height > 16)
+                doc.Commit(() => doc.CropRect = r);
+        }
+        liveItem = null;
+        RefreshCanvas();
+    }
+
+    private async Task PromptTextAsync(SKPoint origin)
+    {
+        var box = new TextBox { Watermark = "Enter annotation text (Ctrl+Enter to commit)", AcceptsReturn = true, Width = 340, Height = 86 };
+        var result = await ShowInputDialogAsync("Text Annotation", box);
+        if (string.IsNullOrWhiteSpace(result)) return;
+        doc.Commit(() => doc.Items.Add(new TextAnnotation
+        {
+            Origin = origin,
+            Text = result,
+            Color = activeColor,
+            FontId = activeFontId,
+            FontSize = 22f,
+            PillBackground = true,
+        }));
+        RefreshCanvas();
+    }
+
+    private async Task PromptInPlaceEditAsync(SKPoint point)
+    {
+        var ocr = await LinuxOcrEngine.RecognizeAsync(doc.BaseImage);
+        var hit = ocr.Lines.FirstOrDefault(l =>
+            point.X >= l.Box.X - 8 && point.X <= l.Box.Right + 8 &&
+            point.Y >= l.Box.Y - 8 && point.Y <= l.Box.Bottom + 8);
+        var targetRect = hit is not null
+            ? new SKRectI((int)hit.Box.X, (int)hit.Box.Y, (int)hit.Box.Right, (int)hit.Box.Bottom)
+            : new SKRectI((int)point.X - 60, (int)point.Y - 14, (int)point.X + 60, (int)point.Y + 14);
+        targetRect.Intersect(new SKRectI(0, 0, doc.BaseImage.Width, doc.BaseImage.Height));
+        if (targetRect.Width < 8 || targetRect.Height < 8) return;
+
+        var box = new TextBox { Text = hit?.Text ?? "", Width = 340 };
+        var replacement = await ShowInputDialogAsync("In-Place Text Edit", box);
+        if (replacement is null) return;
+
+        // 边缘双线性补丁重建净版背景
+        var patch = BuildCoonsBackgroundPatch(doc.BaseImage, targetRect);
+        doc.Commit(() => doc.Items.Add(new PatchAnnotation
+        {
+            Rect = new SKRect(targetRect.Left, targetRect.Top, targetRect.Right, targetRect.Bottom),
+            PatchPixels = patch,
+            ReplacementText = replacement,
+            TextColor = activeColor,
+            FontId = activeFontId,
+            FontSize = Math.Clamp(targetRect.Height * 0.78f, 12f, 48f),
+        }));
+        RefreshCanvas();
+    }
+
+    private static SKBitmap BuildCoonsBackgroundPatch(SKBitmap img, SKRectI r)
+    {
+        var patch = new SKBitmap(r.Width, r.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+        var topY = Math.Max(0, r.Top - 2);
+        var botY = Math.Min(img.Height - 1, r.Bottom + 1);
+        var leftX = Math.Max(0, r.Left - 2);
+        var rightX = Math.Min(img.Width - 1, r.Right + 1);
+
+        var px = new SKColor[r.Width * r.Height];
+        for (var y = 0; y < r.Height; y++)
+        {
+            var v = r.Height > 1 ? (float)y / (r.Height - 1) : 0.5f;
+            var cl = img.GetPixel(leftX, Math.Clamp(r.Top + y, 0, img.Height - 1));
+            var cr = img.GetPixel(rightX, Math.Clamp(r.Top + y, 0, img.Height - 1));
+            for (var x = 0; x < r.Width; x++)
+            {
+                var u = r.Width > 1 ? (float)x / (r.Width - 1) : 0.5f;
+                var ct = img.GetPixel(Math.Clamp(r.Left + x, 0, img.Width - 1), topY);
+                var cb = img.GetPixel(Math.Clamp(r.Left + x, 0, img.Width - 1), botY);
+                var rr = (byte)Math.Clamp(((cl.Red * (1 - u) + cr.Red * u) + (ct.Red * (1 - v) + cb.Red * v)) * 0.5f, 0, 255);
+                var gg = (byte)Math.Clamp(((cl.Green * (1 - u) + cr.Green * u) + (ct.Green * (1 - v) + cb.Green * v)) * 0.5f, 0, 255);
+                var bb = (byte)Math.Clamp(((cl.Blue * (1 - u) + cr.Blue * u) + (ct.Blue * (1 - v) + cb.Blue * v)) * 0.5f, 0, 255);
+                px[y * r.Width + x] = new SKColor(rr, gg, bb, 255);
+            }
+        }
+        patch.Pixels = px;
+        return patch;
+    }
+
+    private async Task AutoRedactSensitiveAsync()
+    {
+        var ocr = await LinuxOcrEngine.RecognizeAsync(doc.BaseImage);
+        if (ocr.Lines.Count == 0)
+        {
+            statusLabel.Text = "Auto-redact: no OCR text detected (install tesseract for local OCR)";
+            return;
+        }
+        var regions = SensitiveRegions.FromText(ocr.Lines, doc.BaseImage.Width, doc.BaseImage.Height);
+        if (regions.Count == 0)
+        {
+            statusLabel.Text = "Auto-redact: no sensitive patterns found";
+            return;
+        }
+        doc.Commit(() =>
+        {
+            foreach (var r in regions)
+                doc.Items.Add(new BoxAnnotation { Kind = BoxKind.Blur, Redact = activeRedact, Rect = new SKRect((float)r.Box.X, (float)r.Box.Y, (float)r.Box.Right, (float)r.Box.Bottom) });
+        });
+        RefreshCanvas();
+        statusLabel.Text = $"Auto-redacted {regions.Count} sensitive regions (Ctrl+Z to undo)";
+    }
+
+    private void AddWatermark()
+    {
+        var text = WatermarkText?.Invoke() ?? "Rockshot";
+        WatermarkTextUsed?.Invoke(text);
+        doc.Commit(() => doc.Items.Add(new WatermarkAnnotation
+        {
+            Text = text,
+            Style = WatermarkStyle.Tiled,
+            Area = new SKRect(0, 0, doc.BaseImage.Width, doc.BaseImage.Height),
+            Color = SKColors.Black,
+        }));
+        RefreshCanvas();
+    }
+
+    private void CopyExport()
+    {
+        using var bmp = RenderExport();
+        CopyBitmap?.Invoke(bmp);
+        statusLabel.Text = "Copied annotated image to clipboard";
+    }
+
+    private async Task SaveAsync()
+    {
+        if (string.IsNullOrEmpty(backingPath))
+        {
+            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "Save Annotated Image",
+                DefaultExtension = "png",
+                SuggestedFileName = $"Rockshot_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.png",
+            });
+            if (file is null) return;
+            backingPath = file.Path.LocalPath;
+        }
+        using var bmp = RenderExport();
+        ImageCodec.Save(bmp, backingPath);
+        doc.Dirty = false;
+        Saved?.Invoke(backingPath);
+        statusLabel.Text = $"Saved: {backingPath}";
+    }
+
+    private void ShareExport()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), $"rockshot-share-{DateTime.Now:yyyyMMdd_HHmmss}.png");
+        using var bmp = RenderExport();
+        ImageCodec.Save(bmp, tmp, ImageFormat.Png);
+        ShareFile?.Invoke(tmp);
+    }
+
+    private async Task<string?> ShowInputDialogAsync(string title, TextBox input)
+    {
+        var tcs = new TaskCompletionSource<string?>();
+        Window? dlg = null;
+        dlg = new Window
+        {
+            Title = title,
+            Width = 400,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = Palette.BWindowBg,
+            Content = new StackPanel
+            {
+                Margin = new Thickness(16),
+                Spacing = 12,
+                Children =
+                {
+                    input,
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        Children =
+                        {
+                            UiKit.ActionButton("Cancel", () => { tcs.TrySetResult(null); dlg?.Close(); }, height: 30),
+                            UiKit.ActionButton("OK", () => { tcs.TrySetResult(input.Text); dlg?.Close(); }, primary: true, height: 30),
+                        },
+                    },
+                },
+            },
+        };
+        dlg.Closed += (_, _) => tcs.TrySetResult(null);
+        dlg.Show(this);
+        return await tcs.Task;
+    }
+
+    private void OnEditorKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            if (e.Key == Key.Z) { if (doc.Undo()) RefreshCanvas(); e.Handled = true; return; }
+            if (e.Key == Key.Y) { if (doc.Redo()) RefreshCanvas(); e.Handled = true; return; }
+            if (e.Key == Key.C) { CopyExport(); e.Handled = true; return; }
+            if (e.Key == Key.S) { _ = SaveAsync(); e.Handled = true; return; }
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.E) { SelectTool(AnnotateTool.InPlaceText); e.Handled = true; return; }
+        }
+
+        switch (e.Key)
+        {
+            case Key.V: SelectTool(AnnotateTool.Select); break;
+            case Key.R: SelectTool(AnnotateTool.Rectangle); break;
+            case Key.F: SelectTool(AnnotateTool.FilledRectangle); break;
+            case Key.O: SelectTool(AnnotateTool.Ellipse); break;
+            case Key.A: SelectTool(AnnotateTool.Arrow); break;
+            case Key.L: SelectTool(AnnotateTool.Line); break;
+            case Key.P: SelectTool(AnnotateTool.Pen); break;
+            case Key.H: SelectTool(AnnotateTool.Highlighter); break;
+            case Key.T: SelectTool(AnnotateTool.Text); break;
+            case Key.N: SelectTool(AnnotateTool.Counter); break;
+            case Key.B: SelectTool(AnnotateTool.Blur); break;
+            case Key.S: SelectTool(AnnotateTool.Spotlight); break;
+            case Key.C: SelectTool(AnnotateTool.Crop); break;
+            case Key.M: SelectTool(AnnotateTool.Magnifier); break;
+            case Key.U: SelectTool(AnnotateTool.Measure); break;
+            case Key.Escape: Close(); break;
+        }
+    }
+
+    private static Control SectionTitle(string text) => new TextBlock
+    {
+        Text = text,
+        FontSize = 11.5,
+        FontWeight = FontWeight.SemiBold,
+        Foreground = Palette.BTextMuted,
+        Margin = new Thickness(0, 6, 0, 2),
+    };
+
+    private static Button MarginBtn(string text, Action onClick)
+    {
+        var b = UiKit.ActionButton(text, onClick, height: 26);
+        b.Margin = new Thickness(0, 0, 4, 4);
+        return b;
+    }
+
+    private static Control DockRight(Control c) { DockPanel.SetDock(c, Dock.Right); return c; }
+}
