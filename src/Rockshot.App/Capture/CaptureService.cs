@@ -28,8 +28,10 @@ internal sealed class CaptureService
 {
     private readonly Func<bool> showCursor;
     private readonly Func<bool> showMagnifier;
+    private readonly Func<bool> showShortcutTips;
     private readonly DisplayCapabilities caps;
     private readonly LinuxClipboardBackend clipboard;
+    private int shortcutTipCursor;
     private SKRectI? lastArea;
 
     public event Action<bool>? ChromeVisibilityRequested;
@@ -38,10 +40,12 @@ internal sealed class CaptureService
         Func<bool> showCursor,
         Func<bool> showMagnifier,
         DisplayCapabilities caps,
-        LinuxClipboardBackend clipboard)
+        LinuxClipboardBackend clipboard,
+        Func<bool>? showShortcutTips = null)
     {
         this.showCursor = showCursor;
         this.showMagnifier = showMagnifier;
+        this.showShortcutTips = showShortcutTips ?? (() => true);
         this.caps = caps;
         this.clipboard = clipboard;
     }
@@ -91,17 +95,19 @@ internal sealed class CaptureService
         }
     }
 
-    public async Task<CapturedShot?> AreaAsync(bool colorPickerOnly = false)
+    public async Task<CapturedShot?> AreaAsync(bool colorPickerOnly = false, CaptureTipMode? tipMode = null)
     {
         ChromeVisibilityRequested?.Invoke(false);
         try
         {
             var frozen = LinuxScreenGrabber.GrabVirtualScreen(showCursor(), caps);
             var windows = caps.WindowEnumerationSupported ? LinuxDisplayTopology.GetWindows(caps) : [];
+            var effectiveTipMode = tipMode ?? (colorPickerOnly ? CaptureTipMode.PickColor : CaptureTipMode.Area);
+            var tips = showShortcutTips() ? CaptureShortcutTips.TakeNext(effectiveTipMode, ref shortcutTipCursor) : [];
             var overlay = new SelectionOverlay(frozen.Bitmap, windows, showMagnifier(), colorPickerOnly, hex =>
             {
                 clipboard.WriteText(hex);
-            });
+            }, tips);
             var result = await overlay.RunSelectionAsync();
             if (result is null)
             {

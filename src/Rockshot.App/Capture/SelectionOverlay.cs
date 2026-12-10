@@ -10,6 +10,7 @@ using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Rockshot.App.Infrastructure;
+using Rockshot.Core.Capture;
 using Rockshot.Linux;
 using SkiaSharp;
 
@@ -25,6 +26,7 @@ internal sealed class SelectionOverlay : Window
     private readonly bool showMagnifier;
     private readonly bool colorPickerOnly;
     private readonly Action<string> onCopyColor;
+    private readonly IReadOnlyList<CaptureShortcutTip> shortcutTips;
     private readonly TaskCompletionSource<SelectionResult?> tcs = new();
     private readonly OverlayCanvas canvas;
 
@@ -33,7 +35,8 @@ internal sealed class SelectionOverlay : Window
         IReadOnlyList<WindowRectInfo> windows,
         bool showMagnifier,
         bool colorPickerOnly,
-        Action<string> onCopyColor)
+        Action<string> onCopyColor,
+        IReadOnlyList<CaptureShortcutTip>? shortcutTips = null)
     {
         this.frozen = frozen;
         this.frozenAvalonia = SkiaAvaloniaBridge.ToAvaloniaBitmap(frozen);
@@ -41,6 +44,7 @@ internal sealed class SelectionOverlay : Window
         this.showMagnifier = showMagnifier;
         this.colorPickerOnly = colorPickerOnly;
         this.onCopyColor = onCopyColor;
+        this.shortcutTips = shortcutTips ?? [];
 
         Title = "Rockshot Selection";
         SystemDecorations = SystemDecorations.None;
@@ -293,6 +297,9 @@ internal sealed class SelectionOverlay : Window
 
             if (owner.showMagnifier)
                 DrawMagnifier(ctx, full, cursorPos);
+
+            if (!dragging && owner.shortcutTips.Count > 0)
+                DrawShortcutTipsPill(ctx, full, owner.shortcutTips);
         }
 
         /// <summary>CROSS_PLATFORM.md 第 8 节：全屏双对比引导线，光标周围保留 ±18dip 呼吸空窗。</summary>
@@ -378,6 +385,42 @@ internal sealed class SelectionOverlay : Window
             var rect = new Rect(pos.X, pos.Y, ft.Width + 16, ft.Height + 8);
             ctx.FillRectangle(new SolidColorBrush(Color.FromArgb(215, 15, 23, 42)), rect, 6f);
             ctx.DrawText(ft, new Point(rect.X + 8, rect.Y + 4));
+        }
+
+        private static void DrawShortcutTipsPill(DrawingContext ctx, Rect full, IReadOnlyList<CaptureShortcutTip> tips)
+        {
+            var typeface = new Typeface("LXGW WenKai, Noto Sans CJK SC, Inter");
+            var keyTypeface = new Typeface("Inter, Noto Sans CJK SC", FontStyle.Normal, FontWeight.SemiBold);
+            var rows = new List<(FormattedText Key, FormattedText Desc, double KeyW)>(tips.Count);
+            double maxRowW = 0;
+            const double rowH = 22;
+            const double rowGap = 5;
+
+            foreach (var tip in tips)
+            {
+                var kft = new FormattedText(tip.KeyCap, System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, keyTypeface, 11.5, Brushes.White);
+                var dft = new FormattedText(L10n.T(tip.LabelKey), System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 12, new SolidColorBrush(Color.FromArgb(230, 243, 244, 246)));
+                var keyW = kft.Width + 12;
+                maxRowW = Math.Max(maxRowW, keyW + 8 + dft.Width);
+                rows.Add((kft, dft, keyW));
+            }
+
+            var boxW = maxRowW + 24;
+            var boxH = rows.Count * rowH + Math.Max(0, rows.Count - 1) * rowGap + 16;
+            var box = new Rect(20, Math.Max(20, full.Height - boxH - 24), boxW, boxH);
+            ctx.FillRectangle(new SolidColorBrush(Color.FromArgb(204, 17, 24, 39)), box, 10f);
+            ctx.DrawRectangle(new Pen(new SolidColorBrush(Color.FromArgb(48, 255, 255, 255)), 1), box, 10f);
+
+            var y = box.Top + 8;
+            foreach (var (kft, dft, keyW) in rows)
+            {
+                var keyRect = new Rect(box.Left + 12, y + 1, keyW, rowH - 2);
+                ctx.FillRectangle(new SolidColorBrush(Color.FromArgb(46, 255, 255, 255)), keyRect, 4f);
+                ctx.DrawRectangle(new Pen(new SolidColorBrush(Color.FromArgb(69, 255, 255, 255)), 1), keyRect, 4f);
+                ctx.DrawText(kft, new Point(keyRect.Left + 6, keyRect.Top + Math.Max(0, (keyRect.Height - kft.Height) / 2)));
+                ctx.DrawText(dft, new Point(keyRect.Right + 8, y + Math.Max(0, (rowH - dft.Height) / 2)));
+                y += rowH + rowGap;
+            }
         }
     }
 }

@@ -58,7 +58,8 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
             () => services.Config.Capture.ShowCursor,
             () => services.Config.Capture.ShowMagnifier,
             services.Capabilities,
-            services.ClipboardBackend);
+            services.ClipboardBackend,
+            () => services.Config.Capture.ShowShortcutTips);
 
         PostCapture = new PostCaptureHandler(
             () => services.Config,
@@ -301,7 +302,7 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
 
     private async Task CaptureOcrAsync()
     {
-        var shot = await Capture.AreaAsync();
+        var shot = await Capture.AreaAsync(tipMode: Rockshot.Core.Capture.CaptureTipMode.Text);
         if (shot is null) return;
         try
         {
@@ -333,12 +334,23 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
 
     private async Task CaptureTranslateAsync()
     {
-        var shot = await Capture.AreaAsync();
+        var shot = await Capture.AreaAsync(tipMode: Rockshot.Core.Capture.CaptureTipMode.Text);
         if (shot is null) return;
+        var card = OpenRecognizingTranslationCard();
         try
         {
             var ocr = await LinuxOcrEngine.RecognizeAsync(shot.Image);
-            OpenTranslationCard(ocr.PlainText);
+            if (string.IsNullOrWhiteSpace(ocr.PlainText))
+            {
+                card.FailRecognition(LinuxOcrEngine.IsAvailable ? L10n.T("translate.noTextInline") : "Install tesseract-ocr for offline OCR.");
+                return;
+            }
+            card.CompleteRecognition(ocr.PlainText);
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"Snip translation OCR failed: {e.Message}");
+            card.FailRecognition(e.Message);
         }
         finally
         {
@@ -361,9 +373,23 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
         }
     }
 
+    public TranslationCard OpenRecognizingTranslationCard()
+    {
+        var card = CreateTranslationCard("", autoStart: false);
+        card.EnterRecognizingState();
+        card.Show();
+        return card;
+    }
+
     public TranslationCard OpenTranslationCard(string text)
     {
-        var card = new TranslationCard(
+        var card = CreateTranslationCard(text, autoStart: true);
+        card.Show();
+        return card;
+    }
+
+    private TranslationCard CreateTranslationCard(string text, bool autoStart) =>
+        new(
             text,
             services.Config.Translate,
             copied =>
@@ -373,15 +399,13 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
             },
             resnipAsync: async () =>
             {
-                var shot = await Capture.AreaAsync();
+                var shot = await Capture.AreaAsync(tipMode: Rockshot.Core.Capture.CaptureTipMode.Text);
                 if (shot is null) return null;
                 try { return (await LinuxOcrEngine.RecognizeAsync(shot.Image)).PlainText; }
                 finally { shot.Image.Dispose(); }
             },
-            openSettings: () => SettingsWindow.ShowSingle(services, "translate"));
-        card.Show();
-        return card;
-    }
+            openSettings: () => SettingsWindow.ShowSingle(services, "translate"),
+            autoStart: autoStart);
 
     private void OpenLatestInAnnotate()
     {

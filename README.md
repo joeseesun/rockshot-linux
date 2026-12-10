@@ -18,20 +18,20 @@
 
 ---
 
-## Download (v0.6.3)
+## Download (v0.6.4)
 
 | Package | Arch | Size | Download |
 | :--- | :--- | :--- | :--- |
-| Debian / Ubuntu `.deb` | `x86_64` (`amd64`) | 55.5 MB | [rockshot_0.6.3_amd64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.3/rockshot_0.6.3_amd64.deb) |
-| Debian / Ubuntu `.deb` | `arm64` (`aarch64`) | 52.9 MB | [rockshot_0.6.3_arm64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.3/rockshot_0.6.3_arm64.deb) |
-| Portable `.tar.gz` | `x86_64` | 69.1 MB | [rockshot-0.6.3-linux-x64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.3/rockshot-0.6.3-linux-x64.tar.gz) |
-| Portable `.tar.gz` | `arm64` | 66.6 MB | [rockshot-0.6.3-linux-arm64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.3/rockshot-0.6.3-linux-arm64.tar.gz) |
-| Checksums | — | — | [SHA256SUMS.txt](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.3/SHA256SUMS.txt) |
+| Debian / Ubuntu `.deb` | `x86_64` (`amd64`) | ~55 MB | [rockshot_0.6.4_amd64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.4/rockshot_0.6.4_amd64.deb) |
+| Debian / Ubuntu `.deb` | `arm64` (`aarch64`) | ~53 MB | [rockshot_0.6.4_arm64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.4/rockshot_0.6.4_arm64.deb) |
+| Portable `.tar.gz` | `x86_64` | ~69 MB | [rockshot-0.6.4-linux-x64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.4/rockshot-0.6.4-linux-x64.tar.gz) |
+| Portable `.tar.gz` | `arm64` | ~67 MB | [rockshot-0.6.4-linux-arm64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.4/rockshot-0.6.4-linux-arm64.tar.gz) |
+| Checksums | — | — | [SHA256SUMS.txt](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.4/SHA256SUMS.txt) |
 
 ### Quick Install (Ubuntu / Debian)
 ```bash
-curl -LO https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.3/rockshot_0.6.3_amd64.deb
-sudo apt install ./rockshot_0.6.3_amd64.deb
+curl -LO https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.4/rockshot_0.6.4_amd64.deb
+sudo apt install ./rockshot_0.6.4_amd64.deb
 ```
 
 Optional runtime tools for full X11/Wayland capture, offline OCR, and screen recording:
@@ -46,10 +46,10 @@ sudo apt install wl-clipboard grim wf-recorder tesseract-ocr tesseract-ocr-chi-s
 ---
 
 ## Highlights
-- **Capture**: Fullscreen, frozen-screen area selection (dual-contrast crosshair + 8× pixel magnifier with `C`/`X`/`Space`/`T`), active window snap, delayed capture, scrolling capture, color picker, screen measure.
+- **Capture**: Fullscreen, frozen-screen area selection (dual-contrast crosshair + 8× pixel magnifier with `C`/`X`/`Space`/`T` + rotating contextual shortcut tips), active window snap, delayed capture, scrolling capture, color picker, screen measure.
 - **Annotate**: Unified SkiaSharp engine with all vector tools (`V R F O A L P H T N B S C M U`), bundled open-source CJK fonts (LXGW WenKai, Noto Serif SC, Noto Sans SC, SmileySans), curved/tapered arrows, mosaic/blur/skeleton/solid redaction, auto sensitive data redaction, in-place text edit (`Ctrl+Shift+E`), rotate/flip, image adjust & filters, gradient backdrops + window chrome, and 8-preset 3D Mockup.
 - **Composer Studio**: Stitch, Before/After Compare, Bento layouts, Step Flow, and zero-line-break Smart Long-Image Slicer.
-- **Bob-Style Translate & AI Ecosystem**: Free Google + relay fallback, Bilibili Index-Translate 35B, OpenAI/Anthropic/Gemini/local AI (Magpie, Ollama, LM Studio, MLX, vLLM) live probe, PKCE S256 browser OAuth (TokenDance, OpenRouter, Codex, ChatGPT), and Neural TTS.
+- **Bob-Style Translate (`Ctrl+Shift+1`) & AI Ecosystem**: 0ms instant recognizing card right after snip release, Free Google + relay fallback, Bilibili Index-Translate 35B, OpenAI/Anthropic/Gemini/local AI (Magpie, Ollama, LM Studio, MLX, vLLM) live probe, PKCE S256 browser OAuth (TokenDance, OpenRouter, Codex, ChatGPT), and Neural TTS.
 - **Clipboard Library**: Unified clipboard + capture feed, 7 clip kinds, file families, SHA-256 dedup, slash smart search (`/shot /code /color /fav /today`), privacy guards & password manager exclusion, 12 text transforms, Copy for AI / Markdown, and FIFO/LIFO Paste Stack.
 - **Super Pin, Recording & Cloud Share**: Borderless topmost Pin windows (`25%–400%`, pixel grid, instant OCR, right-edge Pin Shelf), FFmpeg/PipeWire MP4 & streaming GIF recording with muted-mic & discard guards, and Cloud Share (S3/R2 SigV4, WebDAV, Imgbb, Custom HTTP).
 - **X11 & Wayland Ready**: Native X11 global hotkeys, window snap, and auto-paste; Wayland sessions support `grim`/`wl-clipboard`/`wf-recorder` and one-click CLI shortcut binding (`rockshot capture area`, `rockshot open clipboard`, etc.) in GNOME / KDE / Hyprland settings.

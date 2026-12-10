@@ -221,6 +221,7 @@ internal sealed class SettingsWindow : Window
                     Row("Filename Template", TextField(cap.ScreenshotTemplate, v => { cap.ScreenshotTemplate = v; services.SaveConfig(); })),
                     Check("Show cursor in screenshots", cap.ShowCursor, v => { cap.ShowCursor = v; services.SaveConfig(); }),
                     Check("Show 8× pixel magnifier by default", cap.ShowMagnifier, v => { cap.ShowMagnifier = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.showShortcutTips"), cap.ShowShortcutTips, v => { cap.ShowShortcutTips = v; services.SaveConfig(); }),
                     Check("Save file after capture", after.Save, v => { after.Save = v; services.SaveConfig(); }),
                     Check("Copy image to clipboard", after.CopyFile, v => { after.CopyFile = v; services.SaveConfig(); }),
                     Check("Show Quick Access card", after.QuickAccess, v => { after.QuickAccess = v; services.SaveConfig(); }),

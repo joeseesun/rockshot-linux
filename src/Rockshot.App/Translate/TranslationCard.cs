@@ -171,6 +171,45 @@ internal sealed class TranslationCard : Window
             _ = RunTranslateAsync();
     }
 
+    public void EnterRecognizingState()
+    {
+        translateCts?.Cancel();
+        primaryResult = "";
+        sourceBox.Text = "";
+        sourceBox.Watermark = L10n.T("translate.recognizing");
+        guidanceBar.Children.Clear();
+        resultsPanel.Children.Clear();
+        resultsPanel.Children.Add(UiKit.Card(new TextBlock
+        {
+            Text = L10n.T("translate.recognizingHint"),
+            FontSize = 13,
+            Foreground = Palette.BTextMuted,
+            TextWrapping = TextWrapping.Wrap,
+        }, padding: new Thickness(12)));
+    }
+
+    public void CompleteRecognition(string text)
+    {
+        var trimmed = (text ?? "").Trim();
+        if (trimmed.Length == 0)
+        {
+            FailRecognition(L10n.T("translate.noTextInline"));
+            return;
+        }
+        sourceBox.Watermark = null;
+        sourceBox.Text = trimmed;
+        currentTargetCode = ResolveTarget(trimmed, options.TargetLanguage);
+        _ = RunTranslateAsync();
+    }
+
+    public void FailRecognition(string message)
+    {
+        translateCts?.Cancel();
+        sourceBox.Watermark = null;
+        resultsPanel.Children.Clear();
+        resultsPanel.Children.Add(BuildEngineCard(L10n.T("translate.failed"), message, isError: true));
+    }
+
     public void ShowResult(string text, string engineLabel = "Google")
     {
         primaryResult = text;
