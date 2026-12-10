@@ -316,21 +316,37 @@ internal sealed class SettingsWindow : Window
         {
             var a = act;
             var cur = services.Config.Shortcuts.GetValueOrDefault(a, a.Default());
-            var box = new TextBox { Text = cur, Width = 170 };
+            var box = new TextBox { Text = cur, Watermark = L10n.T("settings.unbound"), Width = 170 };
+            Button? clearBtn = null;
+            void ApplyShortcut(string txt)
+            {
+                services.Config.Shortcuts[a] = txt;
+                services.SaveConfig();
+                services.Hotkeys.Apply(services.Config.Shortcuts);
+                if (clearBtn is not null)
+                {
+                    clearBtn.IsEnabled = txt.Length > 0;
+                    clearBtn.Opacity = txt.Length > 0 ? 1.0 : 0.3;
+                }
+            }
             box.LostFocus += (_, _) =>
             {
                 var txt = (box.Text ?? "").Trim();
                 if (txt.Length == 0 || HotkeyGesture.Parse(txt) is not null)
-                {
-                    services.Config.Shortcuts[a] = txt;
-                    services.SaveConfig();
-                    services.Hotkeys.Apply(services.Config.Shortcuts);
-                }
+                    ApplyShortcut(txt);
             };
+            clearBtn = UiKit.ActionButton("×", () =>
+            {
+                box.Text = "";
+                ApplyShortcut("");
+            }, height: 28);
+            clearBtn.Width = 28;
+            clearBtn.IsEnabled = cur.Length > 0;
+            clearBtn.Opacity = cur.Length > 0 ? 1.0 : 0.3;
             var cliCmd = LinuxSystemIntegration.CliCommandFor(a);
             var copyCli = UiKit.ActionButton("Copy CLI", () => services.ClipboardBackend.WriteText(cliCmd), height: 28);
             var row = new DockPanel();
-            var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { box, copyCli } };
+            var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { box, clearBtn, copyCli } };
             DockPanel.SetDock(right, Dock.Right);
             row.Children.Add(right);
             row.Children.Add(new StackPanel
