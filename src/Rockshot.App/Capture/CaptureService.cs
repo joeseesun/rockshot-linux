@@ -104,10 +104,23 @@ internal sealed class CaptureService
             var windows = caps.WindowEnumerationSupported ? LinuxDisplayTopology.GetWindows(caps) : [];
             var effectiveTipMode = tipMode ?? (colorPickerOnly ? CaptureTipMode.PickColor : CaptureTipMode.Area);
             var tips = showShortcutTips() ? CaptureShortcutTips.TakeNext(effectiveTipMode, ref shortcutTipCursor) : [];
+            Func<(SKBitmap Bitmap, IReadOnlyList<WindowRectInfo> Windows)?> refreeze = () =>
+            {
+                try
+                {
+                    var nextGrab = LinuxScreenGrabber.GrabVirtualScreen(showCursor(), caps);
+                    var nextWindows = caps.WindowEnumerationSupported ? LinuxDisplayTopology.GetWindows(caps) : [];
+                    return (nextGrab.Bitmap, nextWindows);
+                }
+                catch
+                {
+                    return null;
+                }
+            };
             var overlay = new SelectionOverlay(frozen.Bitmap, windows, showMagnifier(), colorPickerOnly, hex =>
             {
                 clipboard.WriteText(hex);
-            }, tips);
+            }, tips, colorPickerOnly ? null : refreeze);
             var result = await overlay.RunSelectionAsync();
             if (result is null)
             {
@@ -115,7 +128,12 @@ internal sealed class CaptureService
                 return null;
             }
             lastArea = result.Rect;
-            var cropped = ImageCodec.Crop(frozen.Bitmap, result.Rect);
+            var sourceBitmap = result.FinalBitmap ?? frozen.Bitmap;
+            var cropped = ImageCodec.Crop(sourceBitmap, result.Rect);
+            if (!ReferenceEquals(sourceBitmap, frozen.Bitmap))
+            {
+                sourceBitmap.Dispose();
+            }
             frozen.Dispose();
             return new CapturedShot(cropped, result.Rect, PinImmediately: result.PinImmediately);
         }

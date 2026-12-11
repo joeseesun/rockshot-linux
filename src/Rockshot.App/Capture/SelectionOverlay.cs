@@ -16,19 +16,23 @@ using SkiaSharp;
 
 namespace Rockshot.App.Capture;
 
-internal sealed record SelectionResult(SKRectI Rect, bool PinImmediately = false);
+internal sealed record SelectionResult(SKRectI Rect, bool PinImmediately = false, SKBitmap? FinalBitmap = null);
 
 internal sealed class SelectionOverlay : Window
 {
-    private readonly SKBitmap frozen;
-    private readonly Bitmap frozenAvalonia;
-    private readonly IReadOnlyList<WindowRectInfo> windows;
+    private SKBitmap frozen;
+    private SKBitmap? refrozenOwned;
+    private Bitmap frozenAvalonia;
+    private IReadOnlyList<WindowRectInfo> windows;
     private readonly bool showMagnifier;
     private readonly bool colorPickerOnly;
     private readonly Action<string> onCopyColor;
     private readonly IReadOnlyList<CaptureShortcutTip> shortcutTips;
+    private readonly Func<(SKBitmap Bitmap, IReadOnlyList<WindowRectInfo> Windows)?>? onRefreeze;
     private readonly TaskCompletionSource<SelectionResult?> tcs = new();
     private readonly OverlayCanvas canvas;
+    private bool refreezing;
+    private bool completed;
 
     public SelectionOverlay(
         SKBitmap frozen,
@@ -36,7 +40,8 @@ internal sealed class SelectionOverlay : Window
         bool showMagnifier,
         bool colorPickerOnly,
         Action<string> onCopyColor,
-        IReadOnlyList<CaptureShortcutTip>? shortcutTips = null)
+        IReadOnlyList<CaptureShortcutTip>? shortcutTips = null,
+        Func<(SKBitmap Bitmap, IReadOnlyList<WindowRectInfo> Windows)?>? onRefreeze = null)
     {
         this.frozen = frozen;
         this.frozenAvalonia = SkiaAvaloniaBridge.ToAvaloniaBitmap(frozen);
@@ -45,6 +50,7 @@ internal sealed class SelectionOverlay : Window
         this.colorPickerOnly = colorPickerOnly;
         this.onCopyColor = onCopyColor;
         this.shortcutTips = shortcutTips ?? [];
+        this.onRefreeze = onRefreeze;
 
         Title = "Rockshot Selection";
         SystemDecorations = SystemDecorations.None;
@@ -61,6 +67,11 @@ internal sealed class SelectionOverlay : Window
         {
             tcs.TrySetResult(null);
             frozenAvalonia.Dispose();
+            if (!completed)
+            {
+                refrozenOwned?.Dispose();
+                refrozenOwned = null;
+            }
         };
     }
 
@@ -79,11 +90,20 @@ internal sealed class SelectionOverlay : Window
 
     private void OnOverlayKeyDown(object? sender, KeyEventArgs e)
     {
+        if (refreezing) return;
         switch (e.Key)
         {
             case Key.Escape:
                 tcs.TrySetResult(null);
                 Close();
+                e.Handled = true;
+                break;
+            case Key.A when !colorPickerOnly && !canvas.IsDragging:
+                canvas.SetWindowOnlyMode(!canvas.WindowOnlyMode);
+                e.Handled = true;
+                break;
+            case Key.F when !colorPickerOnly && !canvas.IsDragging && onRefreeze is not null:
+                _ = RefreezeAsync();
                 e.Handled = true;
                 break;
             case Key.X:
@@ -97,7 +117,14 @@ internal sealed class SelectionOverlay : Window
                 e.Handled = true;
                 break;
             case Key.Space:
-                canvas.SpaceMoving = true;
+                if (canvas.IsDragging)
+                {
+                    canvas.SpaceMoving = true;
+                }
+                else if (!colorPickerOnly)
+                {
+                    canvas.SetWindowOnlyMode(!canvas.WindowOnlyMode);
+                }
                 e.Handled = true;
                 break;
             case Key.T when canvas.HasSelection:
@@ -111,6 +138,37 @@ internal sealed class SelectionOverlay : Window
         }
     }
 
+    internal async Task RefreezeAsync()
+    {
+        if (refreezing || onRefreeze is null || colorPickerOnly) return;
+        refreezing = true;
+        try
+        {
+            Opacity = 0;
+            await Task.Delay(120);
+            var next = onRefreeze();
+            if (next is { Bitmap: not null } captured)
+            {
+                var oldOwned = refrozenOwned;
+                var oldAvalonia = frozenAvalonia;
+                frozen = captured.Bitmap;
+                refrozenOwned = captured.Bitmap;
+                frozenAvalonia = SkiaAvaloniaBridge.ToAvaloniaBitmap(captured.Bitmap);
+                windows = captured.Windows;
+                oldAvalonia.Dispose();
+                oldOwned?.Dispose();
+                canvas.RefreshHoverAfterRefreeze();
+            }
+        }
+        finally
+        {
+            Opacity = 1;
+            Activate();
+            refreezing = false;
+            canvas.InvalidateVisual();
+        }
+    }
+
     protected override void OnKeyUp(KeyEventArgs e)
     {
         base.OnKeyUp(e);
@@ -121,8 +179,17 @@ internal sealed class SelectionOverlay : Window
     {
         var r = canvas.SelectionInBitmapPixels();
         if (r.Width < 2 || r.Height < 2) return;
-        tcs.TrySetResult(new SelectionResult(r, pin));
+        completed = true;
+        tcs.TrySetResult(new SelectionResult(r, pin, refrozenOwned));
         Close();
+    }
+
+    private enum ModePillAction
+    {
+        None,
+        Region,
+        Window,
+        Refreeze,
     }
 
     private sealed class OverlayCanvas : Control
@@ -134,15 +201,46 @@ internal sealed class SelectionOverlay : Window
         private Point lastDragPos;
         private bool dragging;
         private Rect? hoveredWindow;
+        private Rect pillBounds;
+        private Rect regionPillRect;
+        private Rect windowPillRect;
+        private Rect refreezePillRect;
+        private ModePillAction hoveredPill = ModePillAction.None;
+        private ModePillAction pressedPill = ModePillAction.None;
 
         public bool UseRgbFormat { get; set; }
         public bool SpaceMoving { get; set; }
+        public bool WindowOnlyMode { get; private set; }
+        public bool IsDragging => dragging;
         public bool HasSelection => Math.Abs(dragEnd.X - dragStart.X) > 3 && Math.Abs(dragEnd.Y - dragStart.Y) > 3;
+
+        public void SetWindowOnlyMode(bool enabled)
+        {
+            if (dragging || WindowOnlyMode == enabled) return;
+            WindowOnlyMode = enabled;
+            UpdateHoveredWindow(cursorPos);
+            InvalidateVisual();
+        }
+
+        public void RefreshHoverAfterRefreeze()
+        {
+            UpdateHoveredWindow(cursorPos);
+        }
 
         public OverlayCanvas(SelectionOverlay owner)
         {
             this.owner = owner;
             ClipToBounds = true;
+        }
+
+        private ModePillAction HitTestModePill(Point pt)
+        {
+            if (dragging || owner.colorPickerOnly || pillBounds.Width <= 0 || !pillBounds.Contains(pt))
+                return ModePillAction.None;
+            if (regionPillRect.Contains(pt)) return ModePillAction.Region;
+            if (windowPillRect.Contains(pt)) return ModePillAction.Window;
+            if (refreezePillRect.Width > 0 && refreezePillRect.Contains(pt)) return ModePillAction.Refreeze;
+            return ModePillAction.None;
         }
 
         protected override void OnPointerMoved(PointerEventArgs e)
@@ -165,6 +263,10 @@ internal sealed class SelectionOverlay : Window
             }
             else
             {
+                hoveredPill = HitTestModePill(pt);
+                owner.Cursor = hoveredPill != ModePillAction.None
+                    ? new Cursor(StandardCursorType.Hand)
+                    : new Cursor(StandardCursorType.Cross);
                 UpdateHoveredWindow(pt);
             }
             cursorPos = pt;
@@ -181,6 +283,13 @@ internal sealed class SelectionOverlay : Window
             }
             var pt = e.GetPosition(this);
             cursorPos = pt;
+            var pillHit = HitTestModePill(pt);
+            if (pillHit != ModePillAction.None)
+            {
+                pressedPill = pillHit;
+                InvalidateVisual();
+                return;
+            }
             if (owner.colorPickerOnly)
             {
                 owner.onCopyColor(CurrentColorText());
@@ -188,7 +297,20 @@ internal sealed class SelectionOverlay : Window
                 owner.Close();
                 return;
             }
+            if (WindowOnlyMode)
+            {
+                UpdateHoveredWindow(pt);
+                if (hoveredWindow is { Width: > 10, Height: > 10 } hw)
+                {
+                    dragStart = hw.TopLeft;
+                    dragEnd = hw.BottomRight;
+                    owner.CommitSelection(pin: false);
+                }
+                return;
+            }
             dragging = true;
+            hoveredPill = ModePillAction.None;
+            pressedPill = ModePillAction.None;
             dragStart = pt;
             dragEnd = pt;
             lastDragPos = pt;
@@ -197,9 +319,35 @@ internal sealed class SelectionOverlay : Window
 
         protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
+            var pt = e.GetPosition(this);
+            if (pressedPill != ModePillAction.None)
+            {
+                var action = pressedPill;
+                pressedPill = ModePillAction.None;
+                if (HitTestModePill(pt) == action)
+                {
+                    switch (action)
+                    {
+                        case ModePillAction.Region:
+                            SetWindowOnlyMode(false);
+                            break;
+                        case ModePillAction.Window:
+                            SetWindowOnlyMode(true);
+                            break;
+                        case ModePillAction.Refreeze:
+                            _ = owner.RefreezeAsync();
+                            break;
+                    }
+                }
+                else
+                {
+                    InvalidateVisual();
+                }
+                return;
+            }
             if (!dragging) return;
             dragging = false;
-            dragEnd = e.GetPosition(this);
+            dragEnd = pt;
             if (!HasSelection && hoveredWindow is { Width: > 10, Height: > 10 } hw)
             {
                 dragStart = hw.TopLeft;
@@ -282,9 +430,16 @@ internal sealed class SelectionOverlay : Window
                 ctx.FillRectangle(dim, new Rect(0, r.Top, r.Left, r.Height));
                 ctx.FillRectangle(dim, new Rect(r.Right, r.Top, Math.Max(0, full.Width - r.Right), r.Height));
 
-                // 双对比选区框
-                ctx.DrawRectangle(new Pen(new SolidColorBrush(Color.FromArgb(200, 0, 0, 0)), 2.4), r);
-                ctx.DrawRectangle(new Pen(Brushes.White, 1.2), r);
+                // 双对比选区框（窗口模式叠加高亮提示描边）
+                if (WindowOnlyMode && !HasSelection)
+                {
+                    ctx.DrawRectangle(new Pen(new SolidColorBrush(Color.FromArgb(230, 56, 189, 248)), 2.5), r);
+                }
+                else
+                {
+                    ctx.DrawRectangle(new Pen(new SolidColorBrush(Color.FromArgb(200, 0, 0, 0)), 2.4), r);
+                    ctx.DrawRectangle(new Pen(Brushes.White, 1.2), r);
+                }
 
                 var pxRect = SelectionInBitmapPixels();
                 DrawPill(ctx, $"{pxRect.Width} × {pxRect.Height}", new Point(r.Left, Math.Max(8, r.Top - 28)));
@@ -295,11 +450,17 @@ internal sealed class SelectionOverlay : Window
                 DrawOpticalGuides(ctx, full, cursorPos);
             }
 
-            if (owner.showMagnifier)
+            if (owner.showMagnifier && hoveredPill == ModePillAction.None)
                 DrawMagnifier(ctx, full, cursorPos);
 
+            Rect? tipsRect = null;
             if (!dragging && owner.shortcutTips.Count > 0)
-                DrawShortcutTipsPill(ctx, full, owner.shortcutTips);
+                tipsRect = DrawShortcutTipsPill(ctx, full, owner.shortcutTips);
+
+            if (!dragging && !owner.colorPickerOnly)
+                DrawModeControlPill(ctx, full, tipsRect);
+            else
+                pillBounds = default;
         }
 
         /// <summary>CROSS_PLATFORM.md 第 8 节：全屏双对比引导线，光标周围保留 ±18dip 呼吸空窗。</summary>
@@ -387,7 +548,7 @@ internal sealed class SelectionOverlay : Window
             ctx.DrawText(ft, new Point(rect.X + 8, rect.Y + 4));
         }
 
-        private static void DrawShortcutTipsPill(DrawingContext ctx, Rect full, IReadOnlyList<CaptureShortcutTip> tips)
+        private static Rect DrawShortcutTipsPill(DrawingContext ctx, Rect full, IReadOnlyList<CaptureShortcutTip> tips)
         {
             var typeface = new Typeface("LXGW WenKai, Noto Sans CJK SC, Inter");
             var keyTypeface = new Typeface("Inter, Noto Sans CJK SC", FontStyle.Normal, FontWeight.SemiBold);
@@ -420,6 +581,112 @@ internal sealed class SelectionOverlay : Window
                 ctx.DrawText(kft, new Point(keyRect.Left + 6, keyRect.Top + Math.Max(0, (keyRect.Height - kft.Height) / 2)));
                 ctx.DrawText(dft, new Point(keyRect.Right + 8, y + Math.Max(0, (rowH - dft.Height) / 2)));
                 y += rowH + rowGap;
+            }
+            return box;
+        }
+
+        private void DrawModeControlPill(DrawingContext ctx, Rect full, Rect? tipsRect)
+        {
+            var labelFace = new Typeface("LXGW WenKai, Noto Sans CJK SC, Inter", FontStyle.Normal, FontWeight.Medium);
+            var keyFace = new Typeface("Inter, Noto Sans CJK SC", FontStyle.Normal, FontWeight.SemiBold);
+            const double pillH = 38;
+            const double padX = 5;
+            const double segH = 28;
+            const double segPadX = 11;
+            const double segGap = 4;
+
+            FormattedText MakeText(string text, Typeface face, double size, IBrush brush) =>
+                new(text, System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, size, brush);
+
+            var regionLabel = MakeText(L10n.T("overlay.mode.region"), labelFace, 12.5, !WindowOnlyMode ? Brushes.Black : Brushes.White);
+            var windowLabel = MakeText(L10n.T("overlay.mode.window"), labelFace, 12.5, WindowOnlyMode ? Brushes.Black : Brushes.White);
+            var windowKey = MakeText("A", keyFace, 10.5, WindowOnlyMode ? new SolidColorBrush(Color.FromArgb(190, 15, 23, 42)) : new SolidColorBrush(Color.FromArgb(200, 226, 232, 240)));
+
+            var regionW = regionLabel.Width + segPadX * 2;
+            var windowW = windowLabel.Width + 6 + windowKey.Width + 10 + segPadX * 2;
+
+            var hasRefreeze = owner.onRefreeze is not null;
+            FormattedText? refreezeLabel = null;
+            FormattedText? refreezeKey = null;
+            double refreezeW = 0;
+            if (hasRefreeze)
+            {
+                refreezeLabel = MakeText(L10n.T("overlay.mode.refreeze"), labelFace, 12.5, Brushes.White);
+                refreezeKey = MakeText("F", keyFace, 10.5, new SolidColorBrush(Color.FromArgb(200, 226, 232, 240)));
+                refreezeW = refreezeLabel.Width + 6 + refreezeKey.Width + 10 + segPadX * 2;
+            }
+
+            var totalW = padX * 2 + regionW + segGap + windowW + (hasRefreeze ? 13 + refreezeW : 0);
+            var pillX = (full.Width - totalW) / 2;
+            var pillY = Math.Max(20, full.Height - pillH - 24);
+            var candidate = new Rect(pillX, pillY, totalW, pillH);
+            if (tipsRect is { } tr && candidate.Intersects(tr.Inflate(10)))
+            {
+                pillY = Math.Max(20, tr.Top - pillH - 12);
+                candidate = new Rect(pillX, pillY, totalW, pillH);
+            }
+            pillBounds = candidate;
+
+            ctx.FillRectangle(new SolidColorBrush(Color.FromArgb(218, 17, 24, 39)), pillBounds, (float)(pillH / 2));
+            ctx.DrawRectangle(new Pen(new SolidColorBrush(Color.FromArgb(56, 255, 255, 255)), 1), pillBounds, (float)(pillH / 2));
+
+            var segY = pillBounds.Top + (pillH - segH) / 2;
+            var x = pillBounds.Left + padX;
+
+            void DrawSegment(Rect rect, bool active, ModePillAction kind, FormattedText label, FormattedText? key)
+            {
+                IBrush? bg = null;
+                if (active)
+                {
+                    bg = pressedPill == kind
+                        ? new SolidColorBrush(Color.FromArgb(220, 241, 245, 249))
+                        : Brushes.White;
+                }
+                else if (pressedPill == kind)
+                {
+                    bg = new SolidColorBrush(Color.FromArgb(62, 255, 255, 255));
+                }
+                else if (hoveredPill == kind)
+                {
+                    bg = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255));
+                }
+
+                if (bg is not null)
+                    ctx.FillRectangle(bg, rect, (float)(segH / 2));
+
+                var tx = rect.Left + segPadX;
+                ctx.DrawText(label, new Point(tx, rect.Top + Math.Max(0, (rect.Height - label.Height) / 2)));
+                if (key is not null)
+                {
+                    var keyW = key.Width + 10;
+                    var keyRect = new Rect(tx + label.Width + 6, rect.Top + (rect.Height - 17) / 2, keyW, 17);
+                    var keyBg = active
+                        ? new SolidColorBrush(Color.FromArgb(26, 15, 23, 42))
+                        : new SolidColorBrush(Color.FromArgb(38, 255, 255, 255));
+                    ctx.FillRectangle(keyBg, keyRect, 4f);
+                    ctx.DrawText(key, new Point(keyRect.Left + 5, keyRect.Top + Math.Max(0, (keyRect.Height - key.Height) / 2)));
+                }
+            }
+
+            regionPillRect = new Rect(x, segY, regionW, segH);
+            DrawSegment(regionPillRect, !WindowOnlyMode, ModePillAction.Region, regionLabel, null);
+            x += regionW + segGap;
+
+            windowPillRect = new Rect(x, segY, windowW, segH);
+            DrawSegment(windowPillRect, WindowOnlyMode, ModePillAction.Window, windowLabel, windowKey);
+            x += windowW;
+
+            if (hasRefreeze && refreezeLabel is not null && refreezeKey is not null)
+            {
+                var divX = x + 6;
+                ctx.DrawLine(new Pen(new SolidColorBrush(Color.FromArgb(52, 255, 255, 255)), 1), new Point(divX, segY + 5), new Point(divX, segY + segH - 5));
+                x += 13;
+                refreezePillRect = new Rect(x, segY, refreezeW, segH);
+                DrawSegment(refreezePillRect, false, ModePillAction.Refreeze, refreezeLabel, refreezeKey);
+            }
+            else
+            {
+                refreezePillRect = default;
             }
         }
     }

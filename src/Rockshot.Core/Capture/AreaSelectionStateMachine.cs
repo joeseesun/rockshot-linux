@@ -37,6 +37,13 @@ public enum AreaSelectionPhase
     Dragging,
 }
 
+/// <summary>选区交互模式：手动框选（兼容单击窗口吸附）与纯窗口吸附模式。</summary>
+public enum AreaSelectionInteractionMode
+{
+    ManualRegion,
+    WindowOnly,
+}
+
 public enum AreaSelectionOutcomeKind
 {
     DraggedRegion,
@@ -64,6 +71,26 @@ public sealed class AreaSelectionStateMachine
     }
 
     public AreaSelectionPhase Phase { get; private set; } = AreaSelectionPhase.Hovering;
+
+    /// <summary>当前交互模式：默认 ManualRegion；用户按 A / 拖拽前 Space 或点击模式胶囊可切到 WindowOnly。</summary>
+    public AreaSelectionInteractionMode InteractionMode { get; private set; } = AreaSelectionInteractionMode.ManualRegion;
+
+    /// <summary>切换区域/窗口模式；仅在未拖拽时生效，拖拽中忽略以免打断框选。</summary>
+    public bool SetInteractionMode(AreaSelectionInteractionMode mode)
+    {
+        if (Phase == AreaSelectionPhase.Dragging) return false;
+        if (InteractionMode == mode) return false;
+        InteractionMode = mode;
+        return true;
+    }
+
+    public bool ToggleWindowMode()
+    {
+        var next = InteractionMode == AreaSelectionInteractionMode.WindowOnly
+            ? AreaSelectionInteractionMode.ManualRegion
+            : AreaSelectionInteractionMode.WindowOnly;
+        return SetInteractionMode(next);
+    }
 
     /// <summary>悬停态命中的窗口区域（已裁剪到当前显示器内）；一旦进入拖拽即清空。</summary>
     public PixelRect? HoveredBounds { get; private set; }
@@ -158,6 +185,12 @@ public sealed class AreaSelectionStateMachine
         // 也绝不回落到窗口悬停吸附，保留当前拖拽选区等待 OnPointerUp / OnCaptureLost 正常结算。
         if (!leftButtonPressed) return;
 
+        // WindowOnly 模式下禁止进入手动拖框，按住移动仍保持悬停窗口锁定
+        if (InteractionMode == AreaSelectionInteractionMode.WindowOnly)
+        {
+            return;
+        }
+
         var clampedX = ClampX(screenX);
         var clampedY = ClampY(screenY);
 
@@ -184,9 +217,10 @@ public sealed class AreaSelectionStateMachine
 
         var clampedX = ClampX(screenX);
         var clampedY = ClampY(screenY);
-        var crossedThreshold = Phase == AreaSelectionPhase.Dragging ||
-                               Math.Abs(clampedX - dragStartX) > dragThreshold ||
-                               Math.Abs(clampedY - dragStartY) > dragThreshold;
+        var crossedThreshold = InteractionMode != AreaSelectionInteractionMode.WindowOnly &&
+                               (Phase == AreaSelectionPhase.Dragging ||
+                                Math.Abs(clampedX - dragStartX) > dragThreshold ||
+                                Math.Abs(clampedY - dragStartY) > dragThreshold);
 
         if (crossedThreshold)
         {

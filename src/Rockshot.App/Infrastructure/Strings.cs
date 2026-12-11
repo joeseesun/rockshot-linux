@@ -45,6 +45,9 @@ internal static class Strings
         ("overlay.tip.copyColor", "Copy pixel color under cursor", "复制光标处颜色值"),
         ("overlay.tip.toggleColorFormat", "Switch HEX / RGB format", "切换 HEX / RGB 格式"),
         ("overlay.tip.cancel", "Cancel capture (or right-click)", "取消截图（或右键）"),
+        ("overlay.mode.region", "Region", "区域"),
+        ("overlay.mode.window", "Window", "窗口"),
+        ("overlay.mode.refreeze", "Refreeze", "重冻"),
         ("countdown.hint", "Esc to cancel", "Esc 取消"),
 
         // ---------- 快速访问 ----------

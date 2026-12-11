@@ -118,4 +118,35 @@ public class AreaSelectionStateMachineTests
         Assert.Equal(AreaSelectionOutcomeKind.FullMonitor, outcome.Value.Kind);
         Assert.Equal(Monitor, outcome.Value.Rect);
     }
+
+    [Fact]
+    public void WindowOnlyMode_SuppressesDragAndCapturesHoveredWindow()
+    {
+        var sm = new AreaSelectionStateMachine(Monitor);
+        sm.OnPointerMove(300, 200, leftButtonPressed: false, AppWindow, 0);
+        Assert.True(sm.ToggleWindowMode());
+        Assert.Equal(AreaSelectionInteractionMode.WindowOnly, sm.InteractionMode);
+
+        sm.OnPointerDown(300, 200);
+        sm.OnPointerMove(520, 380, leftButtonPressed: true, AppWindow, 0);
+        Assert.False(sm.IsDragging);
+
+        var outcome = sm.OnPointerUp(520, 380);
+        Assert.NotNull(outcome);
+        Assert.Equal(AreaSelectionOutcomeKind.SnappedWindow, outcome.Value.Kind);
+        Assert.Equal(0, outcome.Value.WindowIndex);
+        Assert.Equal(AppWindow, outcome.Value.Rect);
+    }
+
+    [Fact]
+    public void ToggleWindowMode_IgnoredWhileDragging()
+    {
+        var sm = new AreaSelectionStateMachine(Monitor);
+        sm.OnPointerDown(200, 200);
+        sm.OnPointerMove(400, 350, leftButtonPressed: true, AppWindow, 0);
+        Assert.True(sm.IsDragging);
+
+        Assert.False(sm.ToggleWindowMode());
+        Assert.Equal(AreaSelectionInteractionMode.ManualRegion, sm.InteractionMode);
+    }
 }
