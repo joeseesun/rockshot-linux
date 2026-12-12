@@ -59,7 +59,7 @@ public partial class LocalizationCoverageTests
     [GeneratedRegex("""\("([a-z]+\.[A-Za-z0-9_.]+)",\s*"[^"]*",\s*"[^"]*"\)""")]
     private static partial Regex TableRow();
 
-    [GeneratedRegex("""(?:L10n\.T\(|Add\(|Item\(|GlyphButton\([^,]+,\s*)"((?:tray|overlay|countdown|qa|pin|annotate|panel|settings|shortcut|notify|update|welcome|translate|ocr)\.[A-Za-z0-9_.]+)"|"((?:overlay|annotate\.tool|ocr)\.[A-Za-z0-9_.]+)"|l:Loc ([A-Za-z0-9_.]+)""")]
+    [GeneratedRegex("""(?:L10n\.T\(|Add\(|Item\(|GlyphButton\([^,]+,\s*)"((?:tray|overlay|countdown|qa|pin|annotate|panel|settings|shortcut|notify|update|welcome|translate|ocr)\.[A-Za-z0-9_.]+)"|"((?:overlay|annotate\.tool|ocr|settings\.page)\.[A-Za-z0-9_.]+)"|l:Loc ([A-Za-z0-9_.]+)""")]
     private static partial Regex UsedKey();
 
     private static HashSet<string> DefinedKeys() =>
@@ -123,7 +123,32 @@ public partial class LocalizationCoverageTests
         var dynamic = Enum.GetValues<FeedCategory>().Select(c => $"panel.category.{c.ToString().ToLowerInvariant()}")
             .Concat(Enum.GetValues<FeedGroup>().Select(g => $"panel.group.{g.ToString().ToLowerInvariant()}"))
             .Concat(Enum.GetValues<ShortcutAction>().Select(a => $"shortcut.{a.Key()}"))
-            .Concat(new[] { "general", "capture", "quickAccess", "clipboard", "shortcuts", "advanced", "about" }.Select(p => $"settings.page.{p}"));
+            .Concat(new[]
+            {
+                "general", "capture", "captureRecording", "quickAccess", "quickAccessPin",
+                "clipboard", "clipboardPrivacy", "shortcuts", "translateCloud", "advanced", "about", "advancedAbout",
+            }.Select(p => $"settings.page.{p}"));
         Assert.Empty(dynamic.Except(defined).Order());
+    }
+
+    [Fact]
+    public void SettingsWindowUsesLocalizationKeysInsteadOfHardcodedEnglish()
+    {
+        var src = File.ReadAllText(Path.Combine(AppDir(), "Settings", "SettingsWindow.cs"));
+        var forbidden = new[]
+        {
+            "\"Capture & Recording\"",
+            "\"Quick Access & Pin\"",
+            "\"Clipboard & Privacy\"",
+            "\"Translate, AI & Cloud\"",
+            "\"Advanced & About\"",
+            "\"Play shutter sound\"",
+            "\"Export Folder\"",
+            "\"Check for Updates\"",
+        };
+        foreach (var literal in forbidden)
+            Assert.DoesNotContain(literal, src);
+        Assert.Contains("L10n.T(\"settings.title\")", src);
+        Assert.Contains("L10n.T(titleKey)", src);
     }
 }

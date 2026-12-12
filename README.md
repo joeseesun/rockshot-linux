@@ -18,20 +18,20 @@
 
 ---
 
-## Download (v0.6.7)
+## Download (v0.6.8)
 
 | Package | Arch | Size | Download |
 | :--- | :--- | :--- | :--- |
-| Debian / Ubuntu `.deb` | `x86_64` (`amd64`) | ~55 MB | [rockshot_0.6.7_amd64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.7/rockshot_0.6.7_amd64.deb) |
-| Debian / Ubuntu `.deb` | `arm64` (`aarch64`) | ~53 MB | [rockshot_0.6.7_arm64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.7/rockshot_0.6.7_arm64.deb) |
-| Portable `.tar.gz` | `x86_64` | ~69 MB | [rockshot-0.6.7-linux-x64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.7/rockshot-0.6.7-linux-x64.tar.gz) |
-| Portable `.tar.gz` | `arm64` | ~67 MB | [rockshot-0.6.7-linux-arm64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.7/rockshot-0.6.7-linux-arm64.tar.gz) |
-| Checksums | — | — | [SHA256SUMS.txt](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.7/SHA256SUMS.txt) |
+| Debian / Ubuntu `.deb` | `x86_64` (`amd64`) | ~55 MB | [rockshot_0.6.8_amd64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.8/rockshot_0.6.8_amd64.deb) |
+| Debian / Ubuntu `.deb` | `arm64` (`aarch64`) | ~53 MB | [rockshot_0.6.8_arm64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.8/rockshot_0.6.8_arm64.deb) |
+| Portable `.tar.gz` | `x86_64` | ~69 MB | [rockshot-0.6.8-linux-x64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.8/rockshot-0.6.8-linux-x64.tar.gz) |
+| Portable `.tar.gz` | `arm64` | ~67 MB | [rockshot-0.6.8-linux-arm64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.8/rockshot-0.6.8-linux-arm64.tar.gz) |
+| Checksums | — | — | [SHA256SUMS.txt](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.8/SHA256SUMS.txt) |
 
 ### Quick Install (Ubuntu / Debian)
 ```bash
-curl -LO https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.7/rockshot_0.6.7_amd64.deb
-sudo apt install ./rockshot_0.6.7_amd64.deb
+curl -LO https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.8/rockshot_0.6.8_amd64.deb
+sudo apt install ./rockshot_0.6.8_amd64.deb
 ```
 
 Optional runtime tools for full X11/Wayland capture, offline OCR, and screen recording:

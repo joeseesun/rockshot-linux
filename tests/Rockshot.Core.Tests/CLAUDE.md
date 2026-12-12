@@ -20,7 +20,8 @@ OcrResultSessionTests.cs: OCR 交付策略（含 Alt 临时反转）、阶段状
 OcrStructureAndPrivacyTests.cs: 合成单词框模拟 Windows OCR，覆盖表格、代码、结构判定、敏感信息、打码区域与 CF_HTML 偏移
 PasteQueueAndSmartSearchTests.cs: 斜杠令牌与补全、app: 与尺寸令牌、连续粘贴栈上膛与消费、FIFO/LIFO、连续收集、AI 优化图尺寸与 Markdown（Windows 路径）、paste_queue_order 读写
 PinAndRecordingGuardTests.cs: 超级钉图透明度、穿透账本、像素网格、滚轮缩放、贴边折叠几何、单键命令（T 翻译文字）；麦克风电平、静音提醒、重录/删除确认
-TextAndLocalizationTests.cs: OCR 拼行；静态扫描 App 源码，断言每个界面文案 key（含 translate.*、ocr.*）都在 Strings 表里、中英双语非空且无重复 key、带 {0} 的文案都经过 string.Format
+TextAndLocalizationTests.cs: OCR 拼行；静态扫描 App 源码，断言每个界面文案 key（含 translate.*、ocr.*、settings.page.*）都在 Strings 表里、中英双语非空且无重复 key、带 {0} 的文案都经过 string.Format，且 SettingsWindow 不含硬编码英文
+LinuxPlatformTests.cs: Unix Socket 单实例 IPC 转发与非持有方 Dispose 保活、密钥存储、XDG .desktop 与 hicolor 图标安装、二维码与 Tesseract TSV 解析、Skia 编解码与 X11 Keysym 映射
 ClipboardCapturePolicyTests.cs: 收录模式、内容开关、伴生图剥离、最小像素、单条上限、应用仅屏蔽图片、PNG 单份落盘、总配额淘汰、清理图片与 TOML 往返
 
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md

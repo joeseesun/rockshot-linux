@@ -39,6 +39,54 @@ public class LinuxPlatformTests
     }
 
     [Fact]
+    public async Task SingleInstanceDisposePreservesSocketForNonOwnerAndRemovesForOwner()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "rs-ipc-own-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var firstWait = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondWait = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pending = new Queue<TaskCompletionSource<string[]>>([firstWait, secondWait]);
+            var gate = new object();
+
+            var primary = new LinuxSingleInstance(dir);
+            Assert.True(primary.TryAcquire());
+            primary.Listen(args =>
+            {
+                lock (gate)
+                {
+                    if (pending.Count > 0) pending.Dequeue().TrySetResult(args);
+                }
+            });
+            Assert.True(File.Exists(primary.SocketPath));
+
+            using (var forwarder1 = new LinuxSingleInstance(dir))
+            {
+                Assert.False(forwarder1.TryAcquire());
+                Assert.True(forwarder1.Forward(["capture", "area"]));
+            }
+            Assert.Equal(["capture", "area"], await firstWait.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.True(File.Exists(primary.SocketPath));
+
+            using (var forwarder2 = new LinuxSingleInstance(dir))
+            {
+                Assert.False(forwarder2.TryAcquire());
+                Assert.True(forwarder2.Forward(["capture", "fullscreen"]));
+            }
+            Assert.Equal(["capture", "fullscreen"], await secondWait.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.True(File.Exists(primary.SocketPath));
+
+            primary.Dispose();
+            Assert.False(File.Exists(primary.SocketPath));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void SecretStorePersistsAndDeletesInFallbackFile()
     {
         var dir = Path.Combine(Path.GetTempPath(), "rs-sec-" + Guid.NewGuid().ToString("N")[..8]);
@@ -108,6 +156,14 @@ public class LinuxPlatformTests
             Assert.Equal("rockshot capture area", LinuxSystemIntegration.CliCommandFor(ShortcutAction.Area));
             LinuxSystemIntegration.RemoveUrlProtocol(dir);
             Assert.False(File.Exists(desktop));
+
+            var srcIcon = Path.Combine(dir, "source.png");
+            File.WriteAllBytes(srcIcon, [0x89, 0x50, 0x4E, 0x47]);
+            var installedIcon = LinuxSystemIntegration.EnsureDesktopIcon(srcIcon, dir);
+            Assert.NotNull(installedIcon);
+            Assert.True(File.Exists(installedIcon));
+            Assert.EndsWith(Path.Combine("hicolor", "512x512", "apps", $"{LinuxSystemIntegration.IconName}.png"), installedIcon);
+            Assert.Equal([0x89, 0x50, 0x4E, 0x47], File.ReadAllBytes(installedIcon));
         }
         finally
         {

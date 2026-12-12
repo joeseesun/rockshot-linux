@@ -16,6 +16,7 @@ public sealed class LinuxSingleInstance : IDisposable
     private FileStream? lockStream;
     private Socket? listener;
     private CancellationTokenSource? cts;
+    private bool ownsSocket;
 
     public LinuxSingleInstance(string? runtimeDir = null)
     {
@@ -74,6 +75,7 @@ public sealed class LinuxSingleInstance : IDisposable
         listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         listener.Bind(new UnixDomainSocketEndPoint(socketPath));
         listener.Listen(8);
+        ownsSocket = true;
 
         var token = cts.Token;
         _ = Task.Run(async () =>
@@ -105,7 +107,11 @@ public sealed class LinuxSingleInstance : IDisposable
     {
         try { cts?.Cancel(); } catch { }
         try { listener?.Dispose(); } catch { }
-        try { if (File.Exists(socketPath)) File.Delete(socketPath); } catch { }
+        if (ownsSocket)
+        {
+            try { if (File.Exists(socketPath)) File.Delete(socketPath); } catch { }
+            ownsSocket = false;
+        }
         try { lockStream?.Dispose(); } catch { }
     }
 }

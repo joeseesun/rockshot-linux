@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖 Avalonia、Avalonia.Themes.Fluent、Shell/AppServices & AppController、Diagnostics/SelfTest、Theme/Palette
- * [OUTPUT]: LaunchOptions、App（Avalonia 应用生命周期、托盘图标与菜单、单实例转发接入、自检入口）
+ * [INPUT]: 依赖 Avalonia、Avalonia.Themes.Fluent、SkiaSharp、Shell/AppServices & AppController、Diagnostics/SelfTest、Theme/Palette、Rockshot.Linux
+ * [OUTPUT]: LaunchOptions、App（Avalonia 应用生命周期、托盘图标与菜单即时多语刷新、单实例转发接入、自检入口）
  * [POS]: Avalonia 桌面进程外壳。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -14,6 +14,7 @@ using Rockshot.App.Infrastructure;
 using Rockshot.App.Shell;
 using Rockshot.App.Theme;
 using Rockshot.Linux;
+using SkiaSharp;
 
 namespace Rockshot.App;
 
@@ -65,6 +66,7 @@ internal sealed class App : Application
             }
 
             SetupTrayIcon();
+            services.ConfigChanged += () => Dispatcher.UIThread.Post(RefreshTrayMenu);
             opts.Instance?.Listen(args => Dispatcher.UIThread.Post(() => controller.HandleExternalArgs(args)));
             controller.Start(opts.Background);
 
@@ -98,7 +100,33 @@ internal sealed class App : Application
     private void SetupTrayIcon()
     {
         if (controller is null) return;
+        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "rockshot-icon.png");
+        if (!File.Exists(iconPath)) iconPath = Path.Combine(AppContext.BaseDirectory, "rockshot-icon.png");
+        if (File.Exists(iconPath))
+            LinuxSystemIntegration.EnsureDesktopIcon(iconPath);
+
+        trayIcon = new TrayIcon
+        {
+            ToolTipText = $"Rockshot {AppInfo.Version}",
+            Menu = BuildTrayMenu(),
+            Icon = LoadTrayIcon(iconPath),
+            IsVisible = true,
+        };
+        trayIcon.Clicked += (_, _) => _ = controller.RunAsync(AppCommand.OpenClipboard);
+        TrayIcon.SetIcons(this, [trayIcon]);
+    }
+
+    private void RefreshTrayMenu()
+    {
+        if (trayIcon is null || controller is null) return;
+        trayIcon.Menu = BuildTrayMenu();
+    }
+
+    private NativeMenu BuildTrayMenu()
+    {
         var menu = new NativeMenu();
+        if (controller is null) return menu;
+
         void AddItem(string header, AppCommand cmd)
         {
             var mi = new NativeMenuItem(header);
@@ -115,29 +143,39 @@ internal sealed class App : Application
         menu.Add(new NativeMenuItemSeparator());
         AddItem(L10n.T("tray.openClipboard"), AppCommand.OpenClipboard);
         AddItem(L10n.T("tray.openAnnotate"), AppCommand.OpenAnnotate);
-        AddItem("Composer Studio (Bento / Slicer)", AppCommand.OpenComposer);
+        AddItem(L10n.T("tray.openComposer"), AppCommand.OpenComposer);
         AddItem(L10n.T("tray.collectPasteStack"), AppCommand.CollectPasteStack);
         AddItem(L10n.T("tray.pauseClipboard30m"), AppCommand.PauseClipboard30m);
         menu.Add(new NativeMenuItemSeparator());
         AddItem(L10n.T("tray.settings"), AppCommand.OpenSettings);
         AddItem(L10n.T("tray.quit"), AppCommand.Quit);
+        return menu;
+    }
 
-        WindowIcon? icon = null;
-        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "rockshot-icon.png");
-        if (!File.Exists(iconPath)) iconPath = Path.Combine(AppContext.BaseDirectory, "rockshot-icon.png");
-        if (File.Exists(iconPath))
+    /// <summary>缩放为 64×64 PNG 供 StatusNotifierItem IconPixmap 传输，避免把 1024×1024（4 MB ARGB）直接塞进 D-Bus。</summary>
+    private static WindowIcon? LoadTrayIcon(string iconPath)
+    {
+        if (!File.Exists(iconPath)) return null;
+        try
         {
-            try { icon = new WindowIcon(iconPath); } catch { }
+            using var src = SKBitmap.Decode(iconPath);
+            if (src is not null && (src.Width > 64 || src.Height > 64))
+            {
+                var info = new SKImageInfo(64, 64, SKColorType.Rgba8888, SKAlphaType.Premul);
+                using var scaled = src.Resize(info, SKFilterQuality.High);
+                if (scaled is not null)
+                {
+                    using var img = SKImage.FromBitmap(scaled);
+                    using var data = img.Encode(SKEncodedImageFormat.Png, 100);
+                    using var ms = new MemoryStream(data.ToArray());
+                    return new WindowIcon(ms);
+                }
+            }
+            return new WindowIcon(iconPath);
         }
-
-        trayIcon = new TrayIcon
+        catch
         {
-            ToolTipText = $"Rockshot {AppInfo.Version}",
-            Menu = menu,
-            Icon = icon,
-            IsVisible = true,
-        };
-        trayIcon.Clicked += (_, _) => _ = controller.RunAsync(AppCommand.OpenClipboard);
-        TrayIcon.SetIcons(this, [trayIcon]);
+            try { return new WindowIcon(iconPath); } catch { return null; }
+        }
     }
 }

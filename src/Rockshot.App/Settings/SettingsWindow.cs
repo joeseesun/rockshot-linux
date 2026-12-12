@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖 Avalonia、Shell/AppServices、Translate/TranslationService & TranslationOAuthService、Updates/UpdateService、Rockshot.Core（Config/Translate）、Rockshot.Linux、Theme/Palette & UiKit
- * [OUTPUT]: SettingsWindow（7 页卡片式设置中心：常规、截图与录屏、快访与钉图、剪贴板与守卫、快捷键与 Wayland 绑定命令、翻译/AI/OAuth/云分享、高级与关于）
+ * [INPUT]: 依赖 Avalonia、Shell/AppServices、Infrastructure/L10n、Translate/TranslationService & TranslationOAuthService、Updates/UpdateService、Rockshot.Core（Config/Translate）、Rockshot.Linux、Theme/Palette & UiKit
+ * [OUTPUT]: SettingsWindow（7 页全双语卡片式设置中心：通用、截图与录屏、快速访问与贴图、剪贴板与隐私、快捷键与 Wayland 绑定命令、翻译/AI/OAuth/云分享、高级与关于；切换语言即时刷新）
  * [POS]: 唯一单例偏好设置窗，修改即时写回 ~/.config/rockshot/config.toml。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -32,21 +32,21 @@ internal sealed class SettingsWindow : Window
     private string currentPage = "general";
     private Control? ocrSectionCard;
 
-    private static readonly (string Id, string Title)[] Pages =
+    private static readonly (string Id, string TitleKey)[] Pages =
     [
-        ("general", "General"),
-        ("capture", "Capture & Recording"),
-        ("quickAccess", "Quick Access & Pin"),
-        ("clipboard", "Clipboard & Privacy"),
-        ("shortcuts", "Shortcuts"),
-        ("translate", "Translate, AI & Cloud"),
-        ("about", "Advanced & About"),
+        ("general", "settings.page.general"),
+        ("capture", "settings.page.captureRecording"),
+        ("quickAccess", "settings.page.quickAccessPin"),
+        ("clipboard", "settings.page.clipboardPrivacy"),
+        ("shortcuts", "settings.page.shortcuts"),
+        ("translate", "settings.page.translateCloud"),
+        ("about", "settings.page.advancedAbout"),
     ];
 
     public SettingsWindow(AppServices services, string initialPage = "general")
     {
         this.services = services;
-        Title = $"Rockshot {L10n.T("tray.settings")}";
+        Title = L10n.T("settings.title");
         Width = 860;
         Height = 620;
         MinWidth = 720;
@@ -88,6 +88,12 @@ internal sealed class SettingsWindow : Window
         }
     }
 
+    public void RefreshLocale()
+    {
+        Title = L10n.T("settings.title");
+        Navigate(currentPage);
+    }
+
     public void Navigate(string page)
     {
         var scrollToOcr = string.Equals(page, "ocr", StringComparison.OrdinalIgnoreCase);
@@ -98,6 +104,7 @@ internal sealed class SettingsWindow : Window
             _ => "general",
         };
         ocrSectionCard = null;
+        Title = L10n.T("settings.title");
         BuildNav();
         pageHost.Content = new Border
         {
@@ -128,7 +135,7 @@ internal sealed class SettingsWindow : Window
             Foreground = Palette.BText,
             Margin = new Thickness(8, 2, 0, 12),
         });
-        foreach (var (id, title) in Pages)
+        foreach (var (id, titleKey) in Pages)
         {
             var pid = id;
             var active = string.Equals(currentPage, id, StringComparison.OrdinalIgnoreCase);
@@ -136,7 +143,7 @@ internal sealed class SettingsWindow : Window
             {
                 Content = new TextBlock
                 {
-                    Text = title,
+                    Text = L10n.T(titleKey),
                     FontSize = 13,
                     Foreground = active ? Palette.BAccent : Palette.BText,
                     FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal,
@@ -157,19 +164,33 @@ internal sealed class SettingsWindow : Window
     private Control BuildGeneralPage()
     {
         var cfg = services.Config.General;
-        var langBox = new ComboBox
+        var langBox = LocalizedCombo(
+            cfg.Language,
+            [
+                ("system", L10n.T("settings.language.system")),
+                ("zh-Hans", L10n.T("settings.language.zhHans")),
+                ("en", L10n.T("settings.language.en")),
+            ],
+            v =>
+            {
+                if (string.Equals(cfg.Language, v, StringComparison.Ordinal)) return;
+                cfg.Language = v;
+                services.SaveConfig();
+                Dispatcher.UIThread.Post(RefreshLocale);
+            },
+            width: 180);
+
+        var langHint = new TextBlock
         {
-            ItemsSource = new[] { "system", "zh-Hans", "en" },
-            SelectedItem = cfg.Language,
-            Width = 180,
-        };
-        langBox.SelectionChanged += (_, _) =>
-        {
-            if (langBox.SelectedItem is string s) { cfg.Language = s; services.SaveConfig(); }
+            Text = L10n.T("settings.languageImmediateHint"),
+            FontSize = 11.5,
+            Foreground = Palette.BTextMuted,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, -4, 0, 0),
         };
 
-        var soundChk = Check("Play shutter sound", cfg.PlaySounds, v => { cfg.PlaySounds = v; services.SaveConfig(); });
-        var loginChk = Check("Start Rockshot at login (XDG Autostart)", cfg.StartAtLogin, v =>
+        var soundChk = Check(L10n.T("settings.playSounds"), cfg.PlaySounds, v => { cfg.PlaySounds = v; services.SaveConfig(); });
+        var loginChk = Check(L10n.T("settings.startAtLoginLinux"), cfg.StartAtLogin, v =>
         {
             cfg.StartAtLogin = v;
             LinuxSystemIntegration.SetAutostart(v);
@@ -178,16 +199,17 @@ internal sealed class SettingsWindow : Window
 
         var exportBox = TextField(cfg.ExportLocation, v => { cfg.ExportLocation = v; services.SaveConfig(); });
 
-        return PageStack("General",
+        return PageStack(L10n.T("settings.page.general"),
             UiKit.Card(new StackPanel
             {
                 Spacing = 12,
                 Children =
                 {
-                    Row("Language", langBox),
+                    Row(L10n.T("settings.language"), langBox),
+                    langHint,
                     soundChk,
                     loginChk,
-                    Row("Export Folder", exportBox),
+                    Row(L10n.T("settings.exportLocation"), exportBox),
                 },
             }),
             UiKit.Card(new StackPanel
@@ -195,9 +217,9 @@ internal sealed class SettingsWindow : Window
                 Spacing = 6,
                 Children =
                 {
-                    new TextBlock { Text = $"Desktop Environment: {services.Capabilities.SummaryLabel}", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Palette.BText },
-                    new TextBlock { Text = $"Config: {services.Paths.ConfigFile}", FontSize = 11.5, Foreground = Palette.BTextMuted },
-                    new TextBlock { Text = $"Data: {services.Paths.DataDir}", FontSize = 11.5, Foreground = Palette.BTextMuted },
+                    new TextBlock { Text = string.Format(L10n.T("settings.general.desktopEnv"), services.Capabilities.SummaryLabel), FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Palette.BText },
+                    new TextBlock { Text = string.Format(L10n.T("settings.general.configPath"), services.Paths.ConfigFile), FontSize = 11.5, Foreground = Palette.BTextMuted },
+                    new TextBlock { Text = string.Format(L10n.T("settings.general.dataPath"), services.Paths.DataDir), FontSize = 11.5, Foreground = Palette.BTextMuted },
                 },
             }));
     }
@@ -209,26 +231,35 @@ internal sealed class SettingsWindow : Window
         var ocr = services.Config.Ocr;
         var rec = services.Config.Recording;
 
-        var fmtBox = new ComboBox { ItemsSource = Enum.GetValues<ImageFormat>(), SelectedItem = cap.Format, Width = 140 };
-        fmtBox.SelectionChanged += (_, _) => { if (fmtBox.SelectedItem is ImageFormat f) { cap.Format = f; services.SaveConfig(); } };
+        var fmtBox = LocalizedCombo(
+            cap.Format,
+            [
+                (ImageFormat.Png, "PNG"),
+                (ImageFormat.Jpeg, "JPEG"),
+                (ImageFormat.Webp, "WebP"),
+            ],
+            f => { cap.Format = f; services.SaveConfig(); },
+            width: 140);
 
-        var outBox = new ComboBox { ItemsSource = Enum.GetValues<RecordingOutput>(), SelectedItem = rec.Output, Width = 140 };
-        outBox.SelectionChanged += (_, _) => { if (outBox.SelectedItem is RecordingOutput o) { rec.Output = o; services.SaveConfig(); } };
+        var outBox = LocalizedCombo(
+            rec.Output,
+            [
+                (RecordingOutput.Video, L10n.T("settings.rec.outputVideo")),
+                (RecordingOutput.Gif, L10n.T("settings.rec.outputGif")),
+            ],
+            o => { rec.Output = o; services.SaveConfig(); },
+            width: 160);
 
-        var qualBox = new ComboBox { ItemsSource = Enum.GetValues<RecordingQuality>(), SelectedItem = rec.Quality, Width = 140 };
-        qualBox.SelectionChanged += (_, _) => { if (qualBox.SelectedItem is RecordingQuality q) { rec.Quality = q; services.SaveConfig(); } };
+        var qualBox = LocalizedCombo(
+            rec.Quality,
+            [
+                (RecordingQuality.High, L10n.T("settings.rec.high")),
+                (RecordingQuality.Medium, L10n.T("settings.rec.medium")),
+                (RecordingQuality.Low, L10n.T("settings.rec.low")),
+            ],
+            q => { rec.Quality = q; services.SaveConfig(); },
+            width: 160);
 
-        var ocrAfterItems = new[]
-        {
-            L10n.T("settings.ocr.afterAction.copy"),
-            L10n.T("settings.ocr.afterAction.window"),
-        };
-        var ocrAfterBox = new ComboBox
-        {
-            ItemsSource = ocrAfterItems,
-            SelectedIndex = ocr.AfterAction == OcrAfterAction.Window ? 1 : 0,
-            Width = 220,
-        };
         var ocrAutoCopyChk = Check(L10n.T("settings.ocr.windowAutoCopy"), ocr.WindowAutoCopy, v => { ocr.WindowAutoCopy = v; services.SaveConfig(); });
         var ocrAutoCopyHint = new TextBlock
         {
@@ -246,12 +277,20 @@ internal sealed class SettingsWindow : Window
             ocrAutoCopyHint.Opacity = isWindow ? 1.0 : 0.45;
         }
         SyncOcrAutoCopyState();
-        ocrAfterBox.SelectionChanged += (_, _) =>
-        {
-            ocr.AfterAction = ocrAfterBox.SelectedIndex == 1 ? OcrAfterAction.Window : OcrAfterAction.Copy;
-            SyncOcrAutoCopyState();
-            services.SaveConfig();
-        };
+
+        var ocrAfterBox = LocalizedCombo(
+            ocr.AfterAction,
+            [
+                (OcrAfterAction.Copy, L10n.T("settings.ocr.afterAction.copy")),
+                (OcrAfterAction.Window, L10n.T("settings.ocr.afterAction.window")),
+            ],
+            action =>
+            {
+                ocr.AfterAction = action;
+                SyncOcrAutoCopyState();
+                services.SaveConfig();
+            },
+            width: 220);
 
         ocrSectionCard = UiKit.Card(new StackPanel
         {
@@ -272,21 +311,21 @@ internal sealed class SettingsWindow : Window
             },
         });
 
-        return PageStack("Capture & Recording",
+        return PageStack(L10n.T("settings.page.captureRecording"),
             UiKit.Card(new StackPanel
             {
                 Spacing = 10,
                 Children =
                 {
-                    Row("Image Format", fmtBox),
-                    Row("Filename Template", TextField(cap.ScreenshotTemplate, v => { cap.ScreenshotTemplate = v; services.SaveConfig(); })),
-                    Check("Show cursor in screenshots", cap.ShowCursor, v => { cap.ShowCursor = v; services.SaveConfig(); }),
-                    Check("Show 8× pixel magnifier by default", cap.ShowMagnifier, v => { cap.ShowMagnifier = v; services.SaveConfig(); }),
+                    Row(L10n.T("settings.format"), fmtBox),
+                    Row(L10n.T("settings.namingTemplate"), TextField(cap.ScreenshotTemplate, v => { cap.ScreenshotTemplate = v; services.SaveConfig(); })),
+                    Check(L10n.T("settings.showCursor"), cap.ShowCursor, v => { cap.ShowCursor = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.showMagnifier"), cap.ShowMagnifier, v => { cap.ShowMagnifier = v; services.SaveConfig(); }),
                     Check(L10n.T("settings.showShortcutTips"), cap.ShowShortcutTips, v => { cap.ShowShortcutTips = v; services.SaveConfig(); }),
-                    Check("Save file after capture", after.Save, v => { after.Save = v; services.SaveConfig(); }),
-                    Check("Copy image to clipboard", after.CopyFile, v => { after.CopyFile = v; services.SaveConfig(); }),
-                    Check("Show Quick Access card", after.QuickAccess, v => { after.QuickAccess = v; services.SaveConfig(); }),
-                    Check("Open Annotate automatically", after.OpenAnnotate, v => { after.OpenAnnotate = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.after.save"), after.Save, v => { after.Save = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.after.copy"), after.CopyFile, v => { after.CopyFile = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.after.quickAccess"), after.QuickAccess, v => { after.QuickAccess = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.after.annotate"), after.OpenAnnotate, v => { after.OpenAnnotate = v; services.SaveConfig(); }),
                 },
             }),
             ocrSectionCard,
@@ -295,12 +334,12 @@ internal sealed class SettingsWindow : Window
                 Spacing = 10,
                 Children =
                 {
-                    new TextBlock { Text = "Screen Recording (FFmpeg / PipeWire / GIF)", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Palette.BText },
-                    Row("Output Mode", outBox),
-                    Row("Quality", qualBox),
-                    Check("Record system audio (PipeWire/PulseAudio monitor)", rec.SystemAudio, v => { rec.SystemAudio = v; services.SaveConfig(); }),
-                    Check("Record microphone (+ 5s muted guard)", rec.Microphone, v => { rec.Microphone = v; services.SaveConfig(); }),
-                    Check("Show cursor while recording", rec.ShowCursor, v => { rec.ShowCursor = v; services.SaveConfig(); }),
+                    new TextBlock { Text = L10n.T("settings.rec.linuxHeader"), FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Palette.BText },
+                    Row(L10n.T("settings.rec.output"), outBox),
+                    Row(L10n.T("settings.rec.quality"), qualBox),
+                    Check(L10n.T("settings.rec.systemAudioLinux"), rec.SystemAudio, v => { rec.SystemAudio = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.rec.microphoneLinux"), rec.Microphone, v => { rec.Microphone = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.rec.showCursor"), rec.ShowCursor, v => { rec.ShowCursor = v; services.SaveConfig(); }),
                 },
             }));
     }
@@ -308,20 +347,28 @@ internal sealed class SettingsWindow : Window
     private Control BuildQuickAccessPage()
     {
         var qa = services.Config.QuickAccess;
-        var posBox = new ComboBox { ItemsSource = Enum.GetValues<QuickAccessPosition>(), SelectedItem = qa.Position, Width = 180 };
-        posBox.SelectionChanged += (_, _) => { if (posBox.SelectedItem is QuickAccessPosition p) { qa.Position = p; services.SaveConfig(); } };
+        var posBox = LocalizedCombo(
+            qa.Position,
+            [
+                (QuickAccessPosition.TopLeading, L10n.T("settings.qa.topLeft")),
+                (QuickAccessPosition.TopTrailing, L10n.T("settings.qa.topRight")),
+                (QuickAccessPosition.BottomLeading, L10n.T("settings.qa.bottomLeft")),
+                (QuickAccessPosition.BottomTrailing, L10n.T("settings.qa.bottomRight")),
+            ],
+            p => { qa.Position = p; services.SaveConfig(); },
+            width: 180);
 
-        return PageStack("Quick Access & Pin",
+        return PageStack(L10n.T("settings.page.quickAccessPin"),
             UiKit.Card(new StackPanel
             {
                 Spacing = 10,
                 Children =
                 {
-                    Check("Enable Quick Access floating cards", qa.Enabled, v => { qa.Enabled = v; services.SaveConfig(); }),
-                    Row("Corner Position", posBox),
-                    Check("Auto-dismiss after delay", qa.AutoDismiss, v => { qa.AutoDismiss = v; services.SaveConfig(); }),
-                    Check("Pause auto-dismiss on hover", qa.PauseCountdownOnHover, v => { qa.PauseCountdownOnHover = v; services.SaveConfig(); }),
-                    Check("Enable gradient beautify border on Pin windows", qa.PinBeautifyEnabled, v => { qa.PinBeautifyEnabled = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.qa.enabled"), qa.Enabled, v => { qa.Enabled = v; services.SaveConfig(); }),
+                    Row(L10n.T("settings.qa.position"), posBox),
+                    Check(L10n.T("settings.qa.autoDismiss"), qa.AutoDismiss, v => { qa.AutoDismiss = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.qa.pauseOnHover"), qa.PauseCountdownOnHover, v => { qa.PauseCountdownOnHover = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.qa.pinBeautify"), qa.PinBeautifyEnabled, v => { qa.PinBeautifyEnabled = v; services.SaveConfig(); }),
                 },
             }));
     }
@@ -329,28 +376,41 @@ internal sealed class SettingsWindow : Window
     private Control BuildClipboardPage()
     {
         var cb = services.Config.Clipboard;
-        var modeBox = new ComboBox { ItemsSource = Enum.GetValues<ClipboardCaptureMode>(), SelectedItem = cb.CaptureMode, Width = 160 };
-        modeBox.SelectionChanged += (_, _) => { if (modeBox.SelectedItem is ClipboardCaptureMode m) { cb.CaptureMode = m; services.SaveConfig(); } };
+        var modeBox = LocalizedCombo(
+            cb.CaptureMode,
+            [
+                (ClipboardCaptureMode.All, L10n.T("settings.clip.modeAll")),
+                (ClipboardCaptureMode.Light, L10n.T("settings.clip.modeLight")),
+                (ClipboardCaptureMode.CollectOnly, L10n.T("settings.clip.modeCollectOnly")),
+            ],
+            m => { cb.CaptureMode = m; services.SaveConfig(); },
+            width: 240);
 
-        var queueBox = new ComboBox { ItemsSource = Enum.GetValues<PasteQueueOrder>(), SelectedItem = cb.PasteQueueOrder, Width = 160 };
-        queueBox.SelectionChanged += (_, _) => { if (queueBox.SelectedItem is PasteQueueOrder o) { cb.PasteQueueOrder = o; services.SaveConfig(); } };
+        var queueBox = LocalizedCombo(
+            cb.PasteQueueOrder,
+            [
+                (PasteQueueOrder.Fifo, L10n.T("settings.clip.queueFifo")),
+                (PasteQueueOrder.Lifo, L10n.T("settings.clip.queueLifo")),
+            ],
+            o => { cb.PasteQueueOrder = o; services.SaveConfig(); },
+            width: 240);
 
-        return PageStack("Clipboard & Privacy Guard",
+        return PageStack(L10n.T("settings.page.clipboardPrivacy"),
             UiKit.Card(new StackPanel
             {
                 Spacing = 10,
                 Children =
                 {
-                    Check("Enable Clipboard Library", cb.Enabled, v => { cb.Enabled = v; services.SaveConfig(); }),
-                    Row("Capture Mode", modeBox),
-                    Row("Paste Stack Order", queueBox),
-                    Check("Capture text, links, code, and colors", cb.CaptureText, v => { cb.CaptureText = v; services.SaveConfig(); }),
-                    Check("Capture external images", cb.CaptureImages, v => { cb.CaptureImages = v; services.SaveConfig(); }),
-                    Check("Capture file paths", cb.CaptureFiles, v => { cb.CaptureFiles = v; services.SaveConfig(); }),
-                    Check("Strip companion bitmaps from rich text", cb.StripCompanionImages, v => { cb.StripCompanionImages = v; services.SaveConfig(); }),
-                    Check("Background OCR indexing for images", cb.RecognizeImageText, v => { cb.RecognizeImageText = v; services.SaveConfig(); }),
-                    Check("Include screenshots in clipboard feed", cb.IncludeCaptures, v => { cb.IncludeCaptures = v; services.SaveConfig(); }),
-                    Row("Excluded Apps (comma-separated)", TextField(string.Join(", ", cb.ExcludedApps), v =>
+                    Check(L10n.T("settings.clip.enabled"), cb.Enabled, v => { cb.Enabled = v; services.SaveConfig(); }),
+                    Row(L10n.T("settings.clip.mode"), modeBox),
+                    Row(L10n.T("settings.clip.pasteQueueOrder"), queueBox),
+                    Check(L10n.T("settings.clip.captureText"), cb.CaptureText, v => { cb.CaptureText = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.clip.captureImages"), cb.CaptureImages, v => { cb.CaptureImages = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.clip.captureFiles"), cb.CaptureFiles, v => { cb.CaptureFiles = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.clip.stripCompanion"), cb.StripCompanionImages, v => { cb.StripCompanionImages = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.clip.ocr"), cb.RecognizeImageText, v => { cb.RecognizeImageText = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.clip.includeCaptures"), cb.IncludeCaptures, v => { cb.IncludeCaptures = v; services.SaveConfig(); }),
+                    Row(L10n.T("settings.clip.excludedAppsLinux"), TextField(string.Join(", ", cb.ExcludedApps), v =>
                     {
                         cb.ExcludedApps = v.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
                             .Select(s => s.ToLowerInvariant()).Distinct().ToList();
@@ -367,7 +427,7 @@ internal sealed class SettingsWindow : Window
         {
             list.Children.Add(UiKit.Card(new TextBlock
             {
-                Text = "Wayland session detected: bind these CLI commands in GNOME / KDE / Hyprland keyboard settings for zero-latency global triggers.",
+                Text = L10n.T("settings.shortcuts.waylandHint"),
                 FontSize = 12,
                 Foreground = Palette.BWarning,
                 TextWrapping = TextWrapping.Wrap,
@@ -406,7 +466,18 @@ internal sealed class SettingsWindow : Window
             clearBtn.IsEnabled = cur.Length > 0;
             clearBtn.Opacity = cur.Length > 0 ? 1.0 : 0.3;
             var cliCmd = LinuxSystemIntegration.CliCommandFor(a);
-            var copyCli = UiKit.ActionButton("Copy CLI", () => services.ClipboardBackend.WriteText(cliCmd), height: 28);
+            var copyLabel = L10n.T("settings.shortcuts.copyCli");
+            Button? copyCli = null;
+            copyCli = UiKit.ActionButton(copyLabel, async () =>
+            {
+                services.ClipboardBackend.WriteText(cliCmd);
+                if (copyCli is not null)
+                {
+                    SetButtonLabel(copyCli, L10n.T("settings.shortcuts.copiedCli"));
+                    await Task.Delay(1200);
+                    SetButtonLabel(copyCli, copyLabel);
+                }
+            }, height: 28);
             var row = new DockPanel();
             var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { box, clearBtn, copyCli } };
             DockPanel.SetDock(right, Dock.Right);
@@ -415,54 +486,53 @@ internal sealed class SettingsWindow : Window
             {
                 Children =
                 {
-                    new TextBlock { Text = a.ToString(), FontSize = 13, Foreground = Palette.BText },
+                    new TextBlock { Text = L10n.T($"shortcut.{a.Key()}"), FontSize = 13, Foreground = Palette.BText },
                     new TextBlock { Text = cliCmd, FontSize = 11, Foreground = Palette.BTextMuted },
                 },
             });
             list.Children.Add(row);
         }
 
-        return PageStack("Shortcuts", UiKit.Card(list));
+        return PageStack(L10n.T("settings.page.shortcuts"), UiKit.Card(list));
     }
 
     private Control BuildTranslateAndCloudPage()
     {
         var tr = services.Config.Translate;
         var cl = services.Config.Cloud;
-        var probeResult = new TextBlock { Text = "Click Probe to scan local Magpie / Ollama / LM Studio / MLX / vLLM", FontSize = 11.5, Foreground = Palette.BTextMuted, TextWrapping = TextWrapping.Wrap };
+        var probeResult = new TextBlock { Text = L10n.T("settings.tr.probeHint"), FontSize = 11.5, Foreground = Palette.BTextMuted, TextWrapping = TextWrapping.Wrap };
 
-        var engineBox = new ComboBox
-        {
-            ItemsSource = new[] { "free:google", "free:bilibili", "endpoint" },
-            SelectedItem = tr.SelectedEngine,
-            Width = 180,
-        };
-        engineBox.SelectionChanged += (_, _) =>
-        {
-            if (engineBox.SelectedItem is string s)
+        var engineBox = LocalizedCombo(
+            tr.SelectedEngine,
+            [
+                ("free:google", L10n.T("translate.engine.google")),
+                ("free:bilibili", L10n.T("translate.engine.bilibili")),
+                ("endpoint", L10n.T("translate.engine.endpoint")),
+            ],
+            s =>
             {
                 tr.SelectedEngine = s;
                 if (!tr.EnabledEngines.Contains(s, StringComparer.OrdinalIgnoreCase))
                     tr.EnabledEngines.Add(s);
                 services.SaveConfig();
-            }
-        };
+            },
+            width: 220);
 
         var baseUrlBox = TextField(tr.EndpointBaseUrl, v => { tr.EndpointBaseUrl = v; services.SaveConfig(); });
         var modelBox = TextField(tr.EndpointModel, v => { tr.EndpointModel = v; services.SaveConfig(); });
-        var apiKeyBox = new TextBox { PasswordChar = '•', Watermark = "API Key (stored in Linux Secret Service)", Text = TranslationService.ApiKey ?? "", Width = 280 };
+        var apiKeyBox = new TextBox { PasswordChar = '•', Watermark = L10n.T("settings.tr.apiKeyLinuxHint"), Text = TranslationService.ApiKey ?? "", Width = 280 };
         apiKeyBox.LostFocus += (_, _) => TranslationService.ApiKey = apiKeyBox.Text;
 
-        var probeBtn = UiKit.ActionButton("Probe Local AI", async () =>
+        var probeBtn = UiKit.ActionButton(L10n.T("settings.tr.probeButton"), async () =>
         {
-            probeResult.Text = "Probing 127.0.0.1 services...";
+            probeResult.Text = L10n.T("settings.tr.probing");
             var found = new List<string>();
             foreach (var p in TranslationProviderCatalog.All.Where(x => x.IsLocal))
             {
                 var (alive, models) = await TranslationService.ProbeLocalServerAsync(p.BaseUrl);
-                if (alive) found.Add($"● {p.DisplayName(false)} ({models.Count} models)");
+                if (alive) found.Add(string.Format(L10n.T("settings.tr.probeFoundItem"), p.DisplayName(L10n.IsChinese), models.Count));
             }
-            probeResult.Text = found.Count > 0 ? string.Join("  ·  ", found) : "No local AI server detected on default ports.";
+            probeResult.Text = found.Count > 0 ? string.Join("  ·  ", found) : L10n.T("settings.tr.probeNone");
         }, iconPath: Icons.Cpu, height: 28);
 
         var oauthRow = new WrapPanel();
@@ -472,17 +542,17 @@ internal sealed class SettingsWindow : Window
             {
                 try
                 {
-                    probeResult.Text = $"Opening browser for {label}...";
+                    probeResult.Text = string.Format(L10n.T("settings.tr.oauthOpening"), label);
                     var done = await TranslationOAuthService.SignInWithBrowserAsync(flow);
                     if (done.IsSuccess && !string.IsNullOrEmpty(done.StoredValue))
                     {
                         TranslationService.ApiKey = done.StoredValue;
                         tr.SelectedEngine = "endpoint";
                         services.SaveConfig();
-                        probeResult.Text = $"{label} connected!";
+                        probeResult.Text = string.Format(L10n.T("settings.tr.oauthConnected"), label);
                     }
                 }
-                catch (Exception ex) { probeResult.Text = $"{label} failed: {ex.Message}"; }
+                catch (Exception ex) { probeResult.Text = string.Format(L10n.T("settings.tr.oauthFailed"), label, ex.Message); }
             }, height: 26);
             b.Margin = new Thickness(0, 0, 6, 6);
             oauthRow.Children.Add(b);
@@ -492,28 +562,32 @@ internal sealed class SettingsWindow : Window
         AddOAuth("Codex OAuth", TranslationOAuthFlow.CodexAccount);
         AddOAuth("ChatGPT OAuth", TranslationOAuthFlow.ChatGptAccount);
 
-        var cloudProviderBox = new ComboBox
-        {
-            ItemsSource = new[] { "none", "s3", "webdav", "imgbb", "custom" },
-            SelectedItem = cl.Provider,
-            Width = 160,
-        };
-        cloudProviderBox.SelectionChanged += (_, _) => { if (cloudProviderBox.SelectedItem is string s) { cl.Provider = s; services.SaveConfig(); } };
+        var cloudProviderBox = LocalizedCombo(
+            cl.Provider,
+            [
+                ("none", L10n.T("settings.cloud.providerNone")),
+                ("s3", L10n.T("settings.cloud.providerS3")),
+                ("webdav", L10n.T("settings.cloud.providerWebDav")),
+                ("imgbb", L10n.T("settings.cloud.providerImgbb")),
+                ("custom", L10n.T("settings.cloud.providerCustom")),
+            ],
+            s => { cl.Provider = s; services.SaveConfig(); },
+            width: 200);
 
-        var cloudSecretBox = new TextBox { PasswordChar = '•', Watermark = "Secret Access Key / Token / Password", Text = services.Secrets.Get(CloudShareService.SecretSlot) ?? "", Width = 280 };
+        var cloudSecretBox = new TextBox { PasswordChar = '•', Watermark = L10n.T("settings.cloud.secretWatermark"), Text = services.Secrets.Get(CloudShareService.SecretSlot) ?? "", Width = 280 };
         cloudSecretBox.LostFocus += (_, _) => services.Secrets.Set(CloudShareService.SecretSlot, cloudSecretBox.Text);
 
-        return PageStack("Translate, AI Providers & Cloud Share",
+        return PageStack(L10n.T("settings.page.translateCloud"),
             UiKit.Card(new StackPanel
             {
                 Spacing = 10,
                 Children =
                 {
-                    new TextBlock { Text = "Bob-Style Translation & AI Models", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Palette.BText },
-                    Row("Primary Engine", engineBox),
-                    Row("Custom Base URL", baseUrlBox),
-                    Row("Model ID", modelBox),
-                    Row("API Key / OAuth", apiKeyBox),
+                    new TextBlock { Text = L10n.T("settings.tr.sectionHeader"), FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Palette.BText },
+                    Row(L10n.T("settings.tr.defaultService"), engineBox),
+                    Row(L10n.T("settings.tr.customBaseUrl"), baseUrlBox),
+                    Row(L10n.T("settings.tr.model"), modelBox),
+                    Row(L10n.T("settings.tr.apiKeyOAuth"), apiKeyBox),
                     new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { probeBtn } },
                     oauthRow,
                     probeResult,
@@ -524,48 +598,81 @@ internal sealed class SettingsWindow : Window
                 Spacing = 10,
                 Children =
                 {
-                    new TextBlock { Text = "Cloud Share (S3 / Cloudflare R2 / WebDAV / Imgbb / Custom HTTP)", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Palette.BText },
-                    Row("Provider", cloudProviderBox),
-                    Row("S3 Endpoint", TextField(cl.Endpoint, v => { cl.Endpoint = v; services.SaveConfig(); })),
-                    Row("Bucket", TextField(cl.Bucket, v => { cl.Bucket = v; services.SaveConfig(); })),
-                    Row("Access Key ID", TextField(cl.AccessKeyId, v => { cl.AccessKeyId = v; services.SaveConfig(); })),
-                    Row("Public Base URL", TextField(cl.PublicBaseUrl, v => { cl.PublicBaseUrl = v; services.SaveConfig(); })),
-                    Row("WebDAV URL", TextField(cl.WebDavUrl, v => { cl.WebDavUrl = v; services.SaveConfig(); })),
-                    Row("Secret / Token", cloudSecretBox),
+                    new TextBlock { Text = L10n.T("settings.cloud.header"), FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Palette.BText },
+                    Row(L10n.T("settings.cloud.provider"), cloudProviderBox),
+                    Row(L10n.T("settings.cloud.s3Endpoint"), TextField(cl.Endpoint, v => { cl.Endpoint = v; services.SaveConfig(); })),
+                    Row(L10n.T("settings.cloud.bucket"), TextField(cl.Bucket, v => { cl.Bucket = v; services.SaveConfig(); })),
+                    Row(L10n.T("settings.cloud.accessKeyId"), TextField(cl.AccessKeyId, v => { cl.AccessKeyId = v; services.SaveConfig(); })),
+                    Row(L10n.T("settings.cloud.publicBaseUrl"), TextField(cl.PublicBaseUrl, v => { cl.PublicBaseUrl = v; services.SaveConfig(); })),
+                    Row(L10n.T("settings.cloud.webdavUrl"), TextField(cl.WebDavUrl, v => { cl.WebDavUrl = v; services.SaveConfig(); })),
+                    Row(L10n.T("settings.cloud.secretToken"), cloudSecretBox),
                 },
             }));
     }
 
     private Control BuildAboutPage()
     {
-        var updateLabel = new TextBlock { Text = $"Version {AppInfo.Version}", FontSize = 13, Foreground = Palette.BText };
-        return PageStack("Advanced & About",
+        var updateLabel = new TextBlock { Text = string.Format(L10n.T("settings.version"), AppInfo.Version), FontSize = 13, Foreground = Palette.BText };
+        return PageStack(L10n.T("settings.page.advancedAbout"),
             UiKit.Card(new StackPanel
             {
                 Spacing = 10,
                 Children =
                 {
-                    new TextBlock { Text = "Rockshot for Linux", FontSize = 18, FontWeight = FontWeight.Bold, Foreground = Palette.BText },
+                    new TextBlock { Text = L10n.T("settings.about.appName"), FontSize = 18, FontWeight = FontWeight.Bold, Foreground = Palette.BText },
                     updateLabel,
-                    new TextBlock { Text = "Unified screenshot, annotation, OCR, Bob-style translation, and clipboard library.", FontSize = 12.5, Foreground = Palette.BTextMuted },
+                    new TextBlock { Text = L10n.T("settings.about.descLinux"), FontSize = 12.5, Foreground = Palette.BTextMuted, TextWrapping = TextWrapping.Wrap },
                     new StackPanel
                     {
                         Orientation = Orientation.Horizontal,
                         Spacing = 8,
                         Children =
                         {
-                            UiKit.ActionButton("Check for Updates", async () =>
+                            UiKit.ActionButton(L10n.T("settings.about.checkUpdates"), async () =>
                             {
-                                updateLabel.Text = "Checking GitHub Releases...";
+                                updateLabel.Text = L10n.T("update.checking");
                                 var rel = await UpdateService.CheckLatestAsync();
-                                updateLabel.Text = rel is null ? $"Version {AppInfo.Version} (offline)" : rel.HasUpdate ? $"Update available: {rel.Tag}" : $"Up to date ({AppInfo.Version})";
+                                updateLabel.Text = rel is null
+                                    ? string.Format(L10n.T("settings.about.versionOffline"), AppInfo.Version)
+                                    : rel.HasUpdate
+                                        ? string.Format(L10n.T("settings.about.updateAvailable"), rel.Tag)
+                                        : string.Format(L10n.T("settings.about.upToDate"), AppInfo.Version);
                             }, primary: true, iconPath: Icons.RefreshCw, height: 30),
-                            UiKit.ActionButton("Register rockshot://", () => LinuxSystemIntegration.EnsureUrlProtocol(), height: 30),
-                            UiKit.ActionButton("Open Data Folder", () => LinuxSystemIntegration.OpenFolder(services.Paths.DataDir), iconPath: Icons.Folder, height: 30),
+                            UiKit.ActionButton(L10n.T("settings.about.registerProtocol"), () =>
+                            {
+                                LinuxSystemIntegration.EnsureUrlProtocol();
+                                updateLabel.Text = L10n.T("settings.about.protocolRegistered");
+                            }, height: 30),
+                            UiKit.ActionButton(L10n.T("tray.openDataFolder"), () => LinuxSystemIntegration.OpenFolder(services.Paths.DataDir), iconPath: Icons.Folder, height: 30),
                         },
                     },
                 },
             }));
+    }
+
+    private static ComboBox LocalizedCombo<T>(T current, (T Value, string Label)[] options, Action<T> onChanged, double width)
+    {
+        var selectedIndex = Array.FindIndex(options, o => EqualityComparer<T>.Default.Equals(o.Value, current));
+        if (selectedIndex < 0) selectedIndex = 0;
+        var box = new ComboBox
+        {
+            ItemsSource = options.Select(o => o.Label).ToArray(),
+            SelectedIndex = selectedIndex,
+            Width = width,
+        };
+        box.SelectionChanged += (_, _) =>
+        {
+            var idx = box.SelectedIndex;
+            if (idx >= 0 && idx < options.Length)
+                onChanged(options[idx].Value);
+        };
+        return box;
+    }
+
+    private static void SetButtonLabel(Button button, string text)
+    {
+        if (button.Content is StackPanel sp && sp.Children.OfType<TextBlock>().FirstOrDefault() is { } tb)
+            tb.Text = text;
     }
 
     private static StackPanel PageStack(string heading, params Control[] cards)
