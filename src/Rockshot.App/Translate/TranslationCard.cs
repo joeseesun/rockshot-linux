@@ -52,12 +52,15 @@ internal sealed class TranslationCard : Window
         Action<string> onCopy,
         Func<Task<string?>>? resnipAsync,
         Action openSettings,
-        bool autoStart = true)
+        bool autoStart = true,
+        bool initialPinned = false,
+        PixelPoint? initialPosition = null)
     {
         this.options = options;
         this.onCopy = onCopy;
         this.resnipAsync = resnipAsync;
         this.openSettings = openSettings;
+        pinned = initialPinned;
 
         Title = "Rockshot Translate";
         SystemDecorations = SystemDecorations.None;
@@ -67,11 +70,19 @@ internal sealed class TranslationCard : Window
         SizeToContent = SizeToContent.Height;
         Background = Brushes.Transparent;
         TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        if (initialPosition is { } pos)
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Position = pos;
+        }
+        else
+        {
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        }
 
         currentTargetCode = ResolveTarget(sourceText, options.TargetLanguage);
 
-        pinBtn = UiKit.IconButton(Icons.Pin, "Pin (Ctrl+P)", TogglePin, size: 28);
+        pinBtn = UiKit.IconButton(Icons.Pin, "Pin (Ctrl+P)", TogglePin, size: 28, active: pinned);
         targetCombo = new ComboBox
         {
             ItemsSource = Languages.Select(l => l.Label).ToList(),
@@ -100,7 +111,12 @@ internal sealed class TranslationCard : Window
         guidanceBar = new WrapPanel { Margin = new Thickness(0, 2, 0, 2) };
         resultsPanel = new StackPanel { Spacing = 8 };
 
-        var header = new DockPanel();
+        var header = new DockPanel { Background = Brushes.Transparent };
+        header.PointerPressed += (_, e) =>
+        {
+            if (e.GetCurrentPoint(header).Properties.IsLeftButtonPressed && ReferenceEquals(e.Source, header))
+                BeginMoveDrag(e);
+        };
         var leftBtns = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -221,6 +237,8 @@ internal sealed class TranslationCard : Window
     {
         pinned = !pinned;
         pinBtn.Background = pinned ? Palette.BAccent : Brushes.Transparent;
+        pinBtn.BorderBrush = pinned ? Palette.BAccent : Palette.BStroke;
+        pinBtn.Content = Palette.Icon(Icons.Pin, 14, pinned ? Palette.BOnAccent : Palette.BText);
     }
 
     private async Task DoResnipAsync()

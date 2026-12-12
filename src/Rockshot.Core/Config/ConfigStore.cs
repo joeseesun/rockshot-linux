@@ -111,6 +111,9 @@ public sealed class ConfigStore
         r.Bool("capture.screenshot", "show_magnifier_by_default", v => c.Capture.ShowMagnifier = v);
         r.Bool("capture.screenshot", "show_shortcut_tips", v => c.Capture.ShowShortcutTips = v);
 
+        r.String("capture.ocr", "after_action", v => c.Ocr.AfterAction = v == "window" ? OcrAfterAction.Window : OcrAfterAction.Copy, "copy", "window");
+        r.Bool("capture.ocr", "window_auto_copy", v => c.Ocr.WindowAutoCopy = v);
+
         r.String("capture.naming", "recording_template", v => c.Recording.Template = v);
         r.String("recording", "output_mode", v => c.Recording.Output = v == "gif" ? RecordingOutput.Gif : RecordingOutput.Video, "video", "gif");
         r.String("recording", "quality", v => c.Recording.Quality = Enum.Parse<RecordingQuality>(v, ignoreCase: true), "high", "medium", "low");
@@ -226,6 +229,9 @@ public sealed class ConfigStore
         Set(doc, "capture.screenshot", "delayed_capture_seconds", (long)c.Capture.DelayedCaptureSeconds);
         Set(doc, "capture.screenshot", "show_magnifier_by_default", c.Capture.ShowMagnifier);
         Set(doc, "capture.screenshot", "show_shortcut_tips", c.Capture.ShowShortcutTips);
+
+        Set(doc, "capture.ocr", "after_action", c.Ocr.AfterAction == OcrAfterAction.Window ? "window" : "copy");
+        Set(doc, "capture.ocr", "window_auto_copy", c.Ocr.WindowAutoCopy);
 
         Set(doc, "capture.naming", "recording_template", c.Recording.Template);
         Set(doc, "recording", "output_mode", c.Recording.Output == RecordingOutput.Gif ? "gif" : "video");

@@ -16,7 +16,7 @@ using SkiaSharp;
 
 namespace Rockshot.App.Capture;
 
-internal sealed record SelectionResult(SKRectI Rect, bool PinImmediately = false, SKBitmap? FinalBitmap = null);
+internal sealed record SelectionResult(SKRectI Rect, bool PinImmediately = false, SKBitmap? FinalBitmap = null, bool AltHeld = false);
 
 internal sealed class SelectionOverlay : Window
 {
@@ -33,6 +33,7 @@ internal sealed class SelectionOverlay : Window
     private readonly OverlayCanvas canvas;
     private bool refreezing;
     private bool completed;
+    private bool altKeyDown;
 
     public SelectionOverlay(
         SKBitmap frozen,
@@ -90,6 +91,8 @@ internal sealed class SelectionOverlay : Window
 
     private void OnOverlayKeyDown(object? sender, KeyEventArgs e)
     {
+        if (e.Key is Key.LeftAlt or Key.RightAlt)
+            altKeyDown = true;
         if (refreezing) return;
         switch (e.Key)
         {
@@ -128,11 +131,11 @@ internal sealed class SelectionOverlay : Window
                 e.Handled = true;
                 break;
             case Key.T when canvas.HasSelection:
-                CommitSelection(pin: true);
+                CommitSelection(pin: true, altHeld: IsAltActive(e.KeyModifiers));
                 e.Handled = true;
                 break;
             case Key.Enter when canvas.HasSelection:
-                CommitSelection(pin: false);
+                CommitSelection(pin: false, altHeld: IsAltActive(e.KeyModifiers));
                 e.Handled = true;
                 break;
         }
@@ -173,14 +176,17 @@ internal sealed class SelectionOverlay : Window
     {
         base.OnKeyUp(e);
         if (e.Key == Key.Space) canvas.SpaceMoving = false;
+        if (e.Key is Key.LeftAlt or Key.RightAlt) altKeyDown = false;
     }
 
-    private void CommitSelection(bool pin)
+    private bool IsAltActive(KeyModifiers modifiers) => altKeyDown || modifiers.HasFlag(KeyModifiers.Alt);
+
+    private void CommitSelection(bool pin, bool altHeld)
     {
         var r = canvas.SelectionInBitmapPixels();
         if (r.Width < 2 || r.Height < 2) return;
         completed = true;
-        tcs.TrySetResult(new SelectionResult(r, pin, refrozenOwned));
+        tcs.TrySetResult(new SelectionResult(r, pin, refrozenOwned, altHeld));
         Close();
     }
 
@@ -304,7 +310,7 @@ internal sealed class SelectionOverlay : Window
                 {
                     dragStart = hw.TopLeft;
                     dragEnd = hw.BottomRight;
-                    owner.CommitSelection(pin: false);
+                    owner.CommitSelection(pin: false, altHeld: owner.IsAltActive(e.KeyModifiers));
                 }
                 return;
             }
@@ -353,7 +359,7 @@ internal sealed class SelectionOverlay : Window
                 dragStart = hw.TopLeft;
                 dragEnd = hw.BottomRight;
             }
-            if (HasSelection) owner.CommitSelection(pin: false);
+            if (HasSelection) owner.CommitSelection(pin: false, altHeld: owner.IsAltActive(e.KeyModifiers));
             else InvalidateVisual();
         }
 

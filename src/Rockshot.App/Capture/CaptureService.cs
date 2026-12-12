@@ -22,7 +22,8 @@ internal sealed record CapturedShot(
     SKRectI ScreenRect,
     string? AppName = null,
     string? WindowTitle = null,
-    bool PinImmediately = false);
+    bool PinImmediately = false,
+    bool AltHeld = false);
 
 internal sealed class CaptureService
 {
@@ -135,7 +136,7 @@ internal sealed class CaptureService
                 sourceBitmap.Dispose();
             }
             frozen.Dispose();
-            return new CapturedShot(cropped, result.Rect, PinImmediately: result.PinImmediately);
+            return new CapturedShot(cropped, result.Rect, PinImmediately: result.PinImmediately, AltHeld: result.AltHeld);
         }
         finally
         {

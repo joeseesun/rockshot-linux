@@ -1,15 +1,17 @@
 /**
- * [INPUT]: 依赖 Shell/AppServices、Capture/*、QuickAccess/*、Pin/*、Annotate/*、Composer/*、Clipboard/*、Translate/*、Recording/*、Settings/*、Onboarding/*、Rockshot.Core（Input/Ocr/Clips/Config）、Rockshot.Linux
+ * [INPUT]: 依赖 Shell/AppServices、Capture/*、Ocr/*、QuickAccess/*、Pin/*、Annotate/*、Composer/*、Clipboard/*、Translate/*、Recording/*、Settings/*、Onboarding/*、Rockshot.Core（Input/Ocr/Clips/Config）、Rockshot.Linux
  * [OUTPUT]: AppController（全应用唯一调度中心：快捷键/托盘/CLI/rockshot:// 分派、OCR 表格代码二维码识别、翻译、云分享、退出清理）
  * [POS]: 编排所有子系统，严格不碰底层像素与数据库。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
+using Avalonia;
 using Avalonia.Threading;
 using Rockshot.App.Annotate;
 using Rockshot.App.Capture;
 using Rockshot.App.Clipboard;
 using Rockshot.App.Composer;
 using Rockshot.App.Infrastructure;
+using Rockshot.App.Ocr;
 using Rockshot.App.Onboarding;
 using Rockshot.App.Pin;
 using Rockshot.App.QuickAccess;
@@ -304,32 +306,141 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
     {
         var shot = await Capture.AreaAsync(tipMode: Rockshot.Core.Capture.CaptureTipMode.Text);
         if (shot is null) return;
+
+        var ocrCfg = services.Config.Ocr;
+        var plan = OcrResultSession.ResolveDelivery(ocrCfg.AfterAction, ocrCfg.WindowAutoCopy, shot.AltHeld);
+        if (plan.OpenWindow)
+        {
+            await OpenOcrWindowForShotAsync(shot, plan.AutoCopy);
+            return;
+        }
+
         try
         {
-            var qr = LinuxOcrEngine.DecodeQr(shot.Image);
-            if (!string.IsNullOrWhiteSpace(qr))
-            {
-                services.ClipboardMonitor.SuppressSelfWrite();
-                services.ClipboardBackend.WriteText(qr);
-                Notify("QR Code Copied", qr);
-                return;
-            }
-            var ocr = await LinuxOcrEngine.RecognizeAsync(shot.Image);
-            if (string.IsNullOrWhiteSpace(ocr.PlainText))
-            {
-                Notify("OCR", LinuxOcrEngine.IsAvailable ? "No text recognized." : "Install tesseract-ocr for offline OCR.");
-                return;
-            }
-            var structured = OcrStructuredAnalyzer.Analyze(ocr.Lines);
-            var outText = structured.PreferredText;
-            services.ClipboardMonitor.SuppressSelfWrite();
-            services.ClipboardBackend.WriteText(outText);
-            Notify($"OCR ({structured.Kind}) Copied", outText[..Math.Min(120, outText.Length)]);
+            await RunFastCopyOcrAsync(shot);
         }
         finally
         {
             shot.Image.Dispose();
         }
+    }
+
+    private async Task RunFastCopyOcrAsync(CapturedShot shot)
+    {
+        var qr = LinuxOcrEngine.DecodeQr(shot.Image);
+        if (!string.IsNullOrWhiteSpace(qr))
+        {
+            CopyOcrText(qr);
+            Notify(L10n.T("notify.qrCopied"), qr);
+            return;
+        }
+
+        var ocr = await LinuxOcrEngine.RecognizeAsync(shot.Image);
+        if (string.IsNullOrWhiteSpace(ocr.PlainText))
+        {
+            Notify(L10n.T("notify.noText"), LinuxOcrEngine.IsAvailable ? L10n.T("notify.noTextBody") : "Install tesseract-ocr for offline OCR.");
+            return;
+        }
+
+        var structured = OcrStructuredAnalyzer.Analyze(ocr.Lines);
+        switch (structured.Kind)
+        {
+            case OcrStructuredKind.Table when structured.Table is { } table:
+                CopyOcrTable(table.Tsv, table.Html);
+                Notify(string.Format(L10n.T("notify.tableCopied"), table.RowCount, table.ColumnCount), L10n.T("notify.tableCopiedBody"));
+                break;
+            case OcrStructuredKind.Code when structured.Code is { } code:
+                CopyOcrText(code.Text);
+                Notify(string.Format(L10n.T("notify.codeCopied"), code.Text.Split('\n').Length), code.Text[..Math.Min(120, code.Text.Length)]);
+                break;
+            default:
+                var outText = structured.PreferredText;
+                CopyOcrText(outText);
+                Notify(string.Format(L10n.T("notify.textCopied"), outText.Length), outText[..Math.Min(120, outText.Length)]);
+                break;
+        }
+    }
+
+    private async Task OpenOcrWindowForShotAsync(CapturedShot shot, bool autoCopy)
+    {
+        var card = OcrResultCard.OpenRecognizing(
+            shot.ScreenRect,
+            copyText: CopyOcrText,
+            copyTable: CopyOcrTable,
+            onTranslate: (text, anchorPos, isPinned, _) =>
+                OpenTranslationCard(text, initialPinned: isPinned, initialPosition: anchorPos),
+            resnipAsync: onSelected => ResnipForOcrCardAsync(autoCopy, onSelected),
+            openSettings: () => SettingsWindow.ShowSingle(services, "ocr"),
+            sourceAppName: shot.AppName);
+
+        var recognized = await RecognizeShotForCardAsync(shot, autoCopy);
+        if (!string.IsNullOrWhiteSpace(recognized.ErrorMessage))
+        {
+            card.FailRecognition(recognized.ErrorMessage);
+            return;
+        }
+        card.CompleteRecognition(recognized.Text, recognized.Structured, recognized.AutoCopied, recognized.IsQrCode, recognized.SourceAppName);
+    }
+
+    private async Task<OcrResnipResult?> ResnipForOcrCardAsync(bool autoCopy, Action<SKRectI> onSelected)
+    {
+        var shot = await Capture.AreaAsync(tipMode: Rockshot.Core.Capture.CaptureTipMode.Text);
+        if (shot is null) return null;
+        onSelected(shot.ScreenRect);
+        return await RecognizeShotForCardAsync(shot, autoCopy);
+    }
+
+    private async Task<OcrResnipResult> RecognizeShotForCardAsync(CapturedShot shot, bool autoCopy)
+    {
+        try
+        {
+            var qr = LinuxOcrEngine.DecodeQr(shot.Image);
+            if (!string.IsNullOrWhiteSpace(qr))
+            {
+                if (autoCopy) CopyOcrText(qr);
+                return new OcrResnipResult(qr, null, shot.ScreenRect, shot.AppName, IsQrCode: true, AutoCopied: autoCopy);
+            }
+
+            var ocr = await LinuxOcrEngine.RecognizeAsync(shot.Image);
+            var structured = OcrStructuredAnalyzer.Analyze(ocr.Lines);
+            var text = structured.PreferredText;
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                var msg = LinuxOcrEngine.IsAvailable ? L10n.T("ocr.noTextInline") : "Install tesseract-ocr for offline OCR.";
+                return new OcrResnipResult("", null, shot.ScreenRect, shot.AppName, ErrorMessage: msg);
+            }
+
+            if (autoCopy)
+            {
+                if (structured.Kind == OcrStructuredKind.Table && structured.Table is { } table)
+                    CopyOcrTable(table.Tsv, table.Html);
+                else
+                    CopyOcrText(text);
+            }
+
+            return new OcrResnipResult(text, structured, shot.ScreenRect, shot.AppName, IsQrCode: false, AutoCopied: autoCopy);
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"OCR window recognition failed: {e.Message}");
+            return new OcrResnipResult("", null, shot.ScreenRect, shot.AppName, ErrorMessage: e.Message);
+        }
+        finally
+        {
+            shot.Image.Dispose();
+        }
+    }
+
+    private void CopyOcrText(string text)
+    {
+        services.ClipboardMonitor.SuppressSelfWrite();
+        services.ClipboardBackend.WriteText(text);
+    }
+
+    private void CopyOcrTable(string tsv, string html)
+    {
+        services.ClipboardMonitor.SuppressSelfWrite();
+        services.ClipboardBackend.WriteHtml(html, tsv);
     }
 
     private async Task CaptureTranslateAsync()
@@ -381,14 +492,17 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
         return card;
     }
 
-    public TranslationCard OpenTranslationCard(string text)
+    public TranslationCard OpenTranslationCard(string text, bool initialPinned = false, PixelPoint? initialPosition = null)
     {
-        var card = CreateTranslationCard(text, autoStart: true);
+        var card = CreateTranslationCard(text, autoStart: true, initialPinned: initialPinned, initialPosition: initialPosition);
         card.Show();
+        if (initialPosition is { } pos)
+            card.Position = pos;
+        card.Activate();
         return card;
     }
 
-    private TranslationCard CreateTranslationCard(string text, bool autoStart) =>
+    private TranslationCard CreateTranslationCard(string text, bool autoStart, bool initialPinned = false, PixelPoint? initialPosition = null) =>
         new(
             text,
             services.Config.Translate,
@@ -405,7 +519,9 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
                 finally { shot.Image.Dispose(); }
             },
             openSettings: () => SettingsWindow.ShowSingle(services, "translate"),
-            autoStart: autoStart);
+            autoStart: autoStart,
+            initialPinned: initialPinned,
+            initialPosition: initialPosition);
 
     private void OpenLatestInAnnotate()
     {

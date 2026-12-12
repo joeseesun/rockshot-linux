@@ -132,6 +132,8 @@ public class ConfigTests
         Assert.Equal("Ctrl+Shift+4", c.Shortcuts[ShortcutAction.Area]);
         Assert.Equal("Ctrl+Shift+1", c.Shortcuts[ShortcutAction.Translate]);
         Assert.True(c.Capture.ShowShortcutTips);
+        Assert.Equal(OcrAfterAction.Copy, c.Ocr.AfterAction);
+        Assert.False(c.Ocr.WindowAutoCopy);
         Assert.Equal("free:google", c.Translate.SelectedEngine);
         Assert.Equal(["free:google"], c.Translate.EnabledEngines);
         Assert.Equal("system", c.Translate.PrimaryLanguage);
@@ -314,5 +316,55 @@ public class ConfigTests
         Assert.Equal(2, second.Count);
         Assert.NotEqual(first[0].KeyCap, first[1].KeyCap);
         Assert.NotEqual(first[0].KeyCap, second[0].KeyCap);
+    }
+
+    [Fact]
+    public void OcrSectionRoundTripsPreservesUnknownKeysAndValidatesValues()
+    {
+        using var dir = new TempDir();
+        var cfgPath = System.IO.Path.Combine(dir.Path, "config.toml");
+        File.WriteAllText(cfgPath, """
+            schema_version = 1
+            [capture.ocr]
+            after_action = "window"
+            window_auto_copy = true
+            custom_hint = "keep-me"
+            """);
+
+        var store = new ConfigStore(cfgPath);
+        var loaded = store.Load(out var issues);
+        Assert.Empty(issues);
+        Assert.Equal(OcrAfterAction.Window, loaded.Ocr.AfterAction);
+        Assert.True(loaded.Ocr.WindowAutoCopy);
+
+        loaded.Ocr.AfterAction = OcrAfterAction.Copy;
+        loaded.Ocr.WindowAutoCopy = false;
+        store.Save(loaded);
+
+        var text = File.ReadAllText(cfgPath);
+        Assert.Contains("after_action = \"copy\"", text);
+        Assert.Contains("window_auto_copy = false", text);
+        Assert.Contains("custom_hint = \"keep-me\"", text);
+
+        var reloaded = new ConfigStore(cfgPath).Load(out var reloadIssues);
+        Assert.Empty(reloadIssues);
+        Assert.Equal(OcrAfterAction.Copy, reloaded.Ocr.AfterAction);
+        Assert.False(reloaded.Ocr.WindowAutoCopy);
+
+        var (badAction, _, badActionIssues) = ConfigStore.Parse("""
+            [capture.ocr]
+            after_action = "popup"
+            """);
+        Assert.Null(badAction);
+        Assert.Single(badActionIssues);
+        Assert.Equal("capture.ocr.after_action", badActionIssues[0].Key);
+
+        var (badBool, _, badBoolIssues) = ConfigStore.Parse("""
+            [capture.ocr]
+            window_auto_copy = "yes"
+            """);
+        Assert.Null(badBool);
+        Assert.Single(badBoolIssues);
+        Assert.Equal("capture.ocr.window_auto_copy", badBoolIssues[0].Key);
     }
 }

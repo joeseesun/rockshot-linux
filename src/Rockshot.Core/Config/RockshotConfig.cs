@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Capture/CaptureNaming 的默认模板
- * [OUTPUT]: RockshotConfig 及其分段（General、Capture、AfterCapture、QuickAccess、History、Clipboard、Shortcuts）、ImageFormat、QuickAccessPosition、ClipboardCaptureMode、ClipboardAppFilterMode、ShortcutAction
+ * [OUTPUT]: RockshotConfig 及其分段（General、Capture、Ocr、AfterCapture、QuickAccess、History、Clipboard、Shortcuts）、ImageFormat、OcrAfterAction、QuickAccessPosition、ClipboardCaptureMode、ClipboardAppFilterMode、ShortcutAction
  * [POS]: 全部用户设置的内存模型，带默认值。ConfigStore 负责与 config.toml 互转；
  *        App 层只读写这个对象，再调用 ConfigStore.Save。键名与默认值见 CROSS_PLATFORM.md 第 5 节。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -11,6 +11,7 @@ using Rockshot.Core.Clips;
 namespace Rockshot.Core.Config;
 
 public enum ImageFormat { Png, Jpeg, Webp }
+public enum OcrAfterAction { Copy, Window }
 public enum RecordingOutput { Video, Gif }
 public enum RecordingQuality { High, Medium, Low }
 
@@ -65,6 +66,7 @@ public sealed class RockshotConfig
 {
     public GeneralSection General { get; set; } = new();
     public CaptureSection Capture { get; set; } = new();
+    public OcrSection Ocr { get; set; } = new();
     public AfterCaptureSection AfterCapture { get; set; } = new();
     public RecordingSection Recording { get; set; } = new();
     public TranslateSection Translate { get; set; } = new();
@@ -93,6 +95,13 @@ public sealed class RockshotConfig
         public int DelayedCaptureSeconds { get; set; } = 3;
         public bool ShowMagnifier { get; set; } = true;
         public bool ShowShortcutTips { get; set; } = true;
+    }
+
+    /// <summary>[capture.ocr] 段：文字识别后的默认交付行为（静默复制或可编辑结果窗）。</summary>
+    public sealed class OcrSection
+    {
+        public OcrAfterAction AfterAction { get; set; } = OcrAfterAction.Copy;
+        public bool WindowAutoCopy { get; set; }
     }
 
     /// <summary>[recording] 段，键与 macOS 同名。format 只认 mp4（mac 的 mov 读到时按 mp4 处理）。</summary>

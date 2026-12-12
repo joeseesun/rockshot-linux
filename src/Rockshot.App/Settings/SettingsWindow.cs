@@ -8,6 +8,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using Rockshot.App.Infrastructure;
 using Rockshot.App.Shell;
 using Rockshot.App.Theme;
@@ -29,6 +30,7 @@ internal sealed class SettingsWindow : Window
     private readonly StackPanel navList = new() { Spacing = 4 };
     private readonly ScrollViewer pageHost = new();
     private string currentPage = "general";
+    private Control? ocrSectionCard;
 
     private static readonly (string Id, string Title)[] Pages =
     [
@@ -88,12 +90,14 @@ internal sealed class SettingsWindow : Window
 
     public void Navigate(string page)
     {
+        var scrollToOcr = string.Equals(page, "ocr", StringComparison.OrdinalIgnoreCase);
         currentPage = page switch
         {
-            "capture" or "quickAccess" or "quick-access" or "clipboard" or "shortcuts" or "translate" or "advanced" or "about" =>
-                page is "quick-access" ? "quickAccess" : page is "advanced" ? "about" : page,
+            "ocr" or "capture" or "quickAccess" or "quick-access" or "clipboard" or "shortcuts" or "translate" or "advanced" or "about" =>
+                page is "ocr" ? "capture" : page is "quick-access" ? "quickAccess" : page is "advanced" ? "about" : page,
             _ => "general",
         };
+        ocrSectionCard = null;
         BuildNav();
         pageHost.Content = new Border
         {
@@ -109,6 +113,8 @@ internal sealed class SettingsWindow : Window
                 _ => BuildGeneralPage(),
             },
         };
+        if (scrollToOcr && ocrSectionCard is { } target)
+            Dispatcher.UIThread.Post(() => target.BringIntoView(), DispatcherPriority.Loaded);
     }
 
     private void BuildNav()
@@ -200,6 +206,7 @@ internal sealed class SettingsWindow : Window
     {
         var cap = services.Config.Capture;
         var after = services.Config.AfterCapture;
+        var ocr = services.Config.Ocr;
         var rec = services.Config.Recording;
 
         var fmtBox = new ComboBox { ItemsSource = Enum.GetValues<ImageFormat>(), SelectedItem = cap.Format, Width = 140 };
@@ -210,6 +217,60 @@ internal sealed class SettingsWindow : Window
 
         var qualBox = new ComboBox { ItemsSource = Enum.GetValues<RecordingQuality>(), SelectedItem = rec.Quality, Width = 140 };
         qualBox.SelectionChanged += (_, _) => { if (qualBox.SelectedItem is RecordingQuality q) { rec.Quality = q; services.SaveConfig(); } };
+
+        var ocrAfterItems = new[]
+        {
+            L10n.T("settings.ocr.afterAction.copy"),
+            L10n.T("settings.ocr.afterAction.window"),
+        };
+        var ocrAfterBox = new ComboBox
+        {
+            ItemsSource = ocrAfterItems,
+            SelectedIndex = ocr.AfterAction == OcrAfterAction.Window ? 1 : 0,
+            Width = 220,
+        };
+        var ocrAutoCopyChk = Check(L10n.T("settings.ocr.windowAutoCopy"), ocr.WindowAutoCopy, v => { ocr.WindowAutoCopy = v; services.SaveConfig(); });
+        var ocrAutoCopyHint = new TextBlock
+        {
+            Text = L10n.T("settings.ocr.windowAutoCopyHint"),
+            FontSize = 11.5,
+            Foreground = Palette.BTextMuted,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(24, -4, 0, 0),
+        };
+        void SyncOcrAutoCopyState()
+        {
+            var isWindow = ocr.AfterAction == OcrAfterAction.Window;
+            ocrAutoCopyChk.IsEnabled = isWindow;
+            ocrAutoCopyChk.Opacity = isWindow ? 1.0 : 0.45;
+            ocrAutoCopyHint.Opacity = isWindow ? 1.0 : 0.45;
+        }
+        SyncOcrAutoCopyState();
+        ocrAfterBox.SelectionChanged += (_, _) =>
+        {
+            ocr.AfterAction = ocrAfterBox.SelectedIndex == 1 ? OcrAfterAction.Window : OcrAfterAction.Copy;
+            SyncOcrAutoCopyState();
+            services.SaveConfig();
+        };
+
+        ocrSectionCard = UiKit.Card(new StackPanel
+        {
+            Spacing = 10,
+            Children =
+            {
+                new TextBlock { Text = L10n.T("settings.ocr"), FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Palette.BText },
+                Row(L10n.T("settings.ocr.afterAction"), ocrAfterBox),
+                new TextBlock
+                {
+                    Text = L10n.T("settings.ocr.afterActionHint"),
+                    FontSize = 11.5,
+                    Foreground = Palette.BTextMuted,
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                ocrAutoCopyChk,
+                ocrAutoCopyHint,
+            },
+        });
 
         return PageStack("Capture & Recording",
             UiKit.Card(new StackPanel
@@ -228,6 +289,7 @@ internal sealed class SettingsWindow : Window
                     Check("Open Annotate automatically", after.OpenAnnotate, v => { after.OpenAnnotate = v; services.SaveConfig(); }),
                 },
             }),
+            ocrSectionCard,
             UiKit.Card(new StackPanel
             {
                 Spacing = 10,
