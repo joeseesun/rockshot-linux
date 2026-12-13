@@ -93,7 +93,8 @@ internal sealed class ClipLibrary
             store.AllCaptures(),
             store.FavoriteCaptureIds(),
             store.CaptureTexts(),
-            cfg.Clipboard.IncludeCaptures);
+            cfg.Clipboard.IncludeCaptures,
+            store.CaptureTags());
         var filter = new FeedFilter(category, tag, null, search ?? "");
         return FeedBuilder.Filter(built, filter, FeedCategories.Memberships);
     }
@@ -101,6 +102,7 @@ internal sealed class ClipLibrary
     public IReadOnlyList<string> AllTags() =>
         store.AllClips()
             .SelectMany(c => c.Tags)
+            .Concat(store.CaptureTags().Values.SelectMany(t => t))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(t => t, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -222,6 +224,22 @@ internal sealed class ClipLibrary
     public void SetTags(Guid clipId, IEnumerable<string> tags)
     {
         store.SetClipTags(clipId, tags);
+        Changed?.Invoke();
+    }
+
+    public void SetTags(FeedItem item, IEnumerable<string> tags)
+    {
+        switch (item)
+        {
+            case ClipFeedItem c:
+                store.SetClipTags(c.Record.Id, tags);
+                break;
+            case CaptureFeedItem cap:
+                store.SetCaptureTags(cap.Record.Id, tags);
+                break;
+            default:
+                return;
+        }
         Changed?.Invoke();
     }
 

@@ -308,7 +308,7 @@ public static class TranslationText
     {
         var target = TranslationLanguage.Find(targetCode);
         var sb = new StringBuilder();
-        sb.Append($"You are a precise translator. Translate user input between <text> tags into {target.EnglishName} ({target.Code}). ");
+        sb.Append($"You are a precise translator. Translate ONLY the user text wrapped inside <text>...</text> into {target.EnglishName} ({target.Code}). ");
         if (!string.IsNullOrWhiteSpace(sourceCode) && !sourceCode.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase))
         {
             var source = TranslationLanguage.Find(sourceCode.Trim());
@@ -316,8 +316,16 @@ public static class TranslationText
         }
         if (!string.IsNullOrWhiteSpace(sourceAppName))
             sb.Append($"Source application context: {sourceAppName.Trim()}. ");
-        sb.Append("Preserve line breaks and paragraph structure. Output only the translation, with no explanation, quotes, or tags.");
+        sb.Append("Preserve line breaks and paragraph structure. Never repeat instructions or wrapper tags. Output ONLY the translation, with no explanation, quotes, or tags.");
         return sb.ToString();
+    }
+
+    public static string WrapSourceText(string text) => $"<text>\n{text}\n</text>";
+
+    public static string MinimalDirectPrompt(string text, string targetCode)
+    {
+        var target = TranslationLanguage.Find(targetCode);
+        return $"Translate into {target.EnglishName} ({target.Code}):\n\n{text}";
     }
 
     public static string Prompt(string text, string targetCode, string? sourceAppName = null, string? sourceCode = null)
@@ -337,6 +345,73 @@ public static class TranslationText
         sb.Append(text);
         sb.Append("\n</text>");
         return sb.ToString();
+    }
+
+    /// <summary>剥离自定义 API 偶然回显的外层 &lt;text&gt;...&lt;/text&gt; 或孤立起止标签。</summary>
+    public static string StripWrapperTags(string output)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return string.Empty;
+        var s = output.Trim();
+
+        while (true)
+        {
+            var changed = false;
+            if (s.StartsWith("<text>", StringComparison.OrdinalIgnoreCase))
+            {
+                s = s["<text>".Length..].Trim();
+                changed = true;
+            }
+            if (s.EndsWith("</text>", StringComparison.OrdinalIgnoreCase))
+            {
+                s = s[..^"</text>".Length].Trim();
+                changed = true;
+            }
+            if (!changed) break;
+        }
+
+        return s;
+    }
+
+    private static readonly string[] PromptLeakFingerprints =
+    [
+        "between <text> tags",
+        "wrapped inside <text>",
+        "output only the translation, with no explanation",
+        "output only the translation",
+        "keep the original line breaks and paragraph structure",
+        "preserve line breaks and paragraph structure",
+        "never repeat instructions or wrapper tags",
+        "you are a precise translator",
+        "标签之间的文本",
+        "標籤之間的文本",
+        "保留原有的换行和段落结构",
+        "保留原有的換行和段落結構",
+        "仅输出译文",
+        "僅輸出譯文",
+        "不要解释",
+        "不要解釋",
+    ];
+
+    /// <summary>检测自定义翻译接口是否把系统/用户提示词原样回显或翻译出来了（Issue #9）。</summary>
+    public static bool IsPromptLeak(string output, string sourceText)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return false;
+        var lowerOut = output.Trim().ToLowerInvariant();
+        var lowerSource = (sourceText ?? string.Empty).ToLowerInvariant();
+
+        if ((lowerOut.Contains("<text>") || lowerOut.Contains("</text>"))
+            && !lowerSource.Contains("<text>") && !lowerSource.Contains("</text>"))
+        {
+            return true;
+        }
+
+        foreach (var marker in PromptLeakFingerprints)
+        {
+            if (lowerOut.Contains(marker) && !lowerSource.Contains(marker))
+                return true;
+        }
+
+        return false;
     }
 
     public static TranslationEndpointProtocol DetectProtocol(string? baseUrl)
@@ -360,12 +435,30 @@ public static class TranslationText
         ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = prompt }),
     }.ToJsonString();
 
+    public static string ChatRequest(string model, string systemInstruction, string userContent) => new JsonObject
+    {
+        ["model"] = model,
+        ["temperature"] = 0.2,
+        ["messages"] = new JsonArray(
+            new JsonObject { ["role"] = "system", ["content"] = systemInstruction },
+            new JsonObject { ["role"] = "user", ["content"] = userContent }),
+    }.ToJsonString();
+
     public static string AnthropicRequest(string model, string prompt, int maxTokens = AnthropicDefaultMaxTokens) => new JsonObject
     {
         ["model"] = model,
         ["max_tokens"] = maxTokens,
         ["temperature"] = 0.2,
         ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = prompt }),
+    }.ToJsonString();
+
+    public static string AnthropicRequest(string model, string systemInstruction, string userContent, int maxTokens = AnthropicDefaultMaxTokens) => new JsonObject
+    {
+        ["model"] = model,
+        ["max_tokens"] = maxTokens,
+        ["temperature"] = 0.2,
+        ["system"] = systemInstruction,
+        ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = userContent }),
     }.ToJsonString();
 
     public static string? ParseChat(string json)

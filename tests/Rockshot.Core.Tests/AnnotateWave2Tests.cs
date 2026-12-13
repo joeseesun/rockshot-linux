@@ -163,4 +163,31 @@ public class AnnotateWave2Tests
         var clampedMin = SelectionOverlayMath.TranslateClamped(10, 20, 200, 100, dx: -100, dy: -100, boundX: 0, boundY: 0, boundW: 1920, boundH: 1080);
         Assert.Equal((0, 0, 200, 100), clampedMin);
     }
+
+    [Theory]
+    [InlineData(true, false, true, false, false, false, false, false, AnnotateShortcutAction.CopyComposite)]
+    [InlineData(true, false, true, false, true, false, false, false, AnnotateShortcutAction.None)]
+    [InlineData(true, false, true, false, false, true, false, false, AnnotateShortcutAction.None)]
+    [InlineData(true, false, true, false, false, false, false, true, AnnotateShortcutAction.None)]
+    [InlineData(false, true, false, false, false, false, false, false, AnnotateShortcutAction.CopyCompositeAndClose)]
+    [InlineData(false, true, true, false, false, false, false, false, AnnotateShortcutAction.CopyCompositeAndClose)]
+    [InlineData(false, true, false, false, false, true, false, false, AnnotateShortcutAction.None)]
+    [InlineData(false, true, false, false, false, false, true, false, AnnotateShortcutAction.None)]
+    [InlineData(false, true, false, false, false, false, false, true, AnnotateShortcutAction.None)]
+    [InlineData(false, true, false, true, false, false, false, false, AnnotateShortcutAction.None)]
+    public void AnnotateShortcutRulesEnforceCopyAndEnterGuards(
+        bool isCtrlC,
+        bool isEnter,
+        bool hasCtrl,
+        bool hasAltOrShift,
+        bool hasSelectedAnnotation,
+        bool isEditingText,
+        bool isInCropMode,
+        bool isModalOpen,
+        AnnotateShortcutAction expected)
+    {
+        var actual = AnnotateShortcutRules.ResolveCopyShortcut(
+            isCtrlC, isEnter, hasCtrl, hasAltOrShift, hasSelectedAnnotation, isEditingText, isInCropMode, isModalOpen);
+        Assert.Equal(expected, actual);
+    }
 }

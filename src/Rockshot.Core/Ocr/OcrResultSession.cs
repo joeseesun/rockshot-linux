@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Config/OcrAfterAction、Ocr/OcrStructured、Clips/ClipClassifier.IsLink、Translate/TranslationText.MergeLineBreaks
- * [OUTPUT]: OcrResultPhase、OcrDeliveryPlan、OcrResultSession（交付裁决、阶段状态机、未保存编辑防误丢、选区优先文本、合并断行、还原原文与链接识别）
+ * [OUTPUT]: OcrResultPhase、OcrDeliveryPlan、OcrResultSession（交付裁决、阶段状态机、未保存编辑防误丢、选区优先文本、合并断行、还原原文与链接识别）、ComparisonWindowLayout（OCR 与翻译双栏对照窗口布局与缩放纯规则）
  * [POS]: OCR 可编辑结果窗口的纯领域状态机，不依赖 Avalonia。所有分支规则（Alt 临时反转、失焦关闭守卫、局部选区优先、断行合并）在此收口并由 Core.Tests 单测覆盖。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -142,4 +142,30 @@ public sealed class OcrResultSession
 
     private static string NormalizeUrl(string url) =>
         url.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? "https://" + url : url;
+}
+
+/// <summary>OCR 结果窗与截图翻译窗共享的可折叠双栏对照布局纯规则。</summary>
+public static class ComparisonWindowLayout
+{
+    public const double CompactWidth = 480;
+    public const double DualPaneWidth = 900;
+    public const double DualPaneHeight = 560;
+    public const double MinZoom = 0.5;
+    public const double MaxZoom = 4.0;
+    public const double ZoomStepFactor = 1.25;
+
+    public static bool ShowsDualPane(bool hasImage, bool preferenceEnabled) => hasImage && preferenceEnabled;
+
+    public static double ResolveWidth(bool hasImage, bool preferenceEnabled) =>
+        ShowsDualPane(hasImage, preferenceEnabled) ? DualPaneWidth : CompactWidth;
+
+    public static double ClampZoom(double zoom) =>
+        double.IsNaN(zoom) || double.IsInfinity(zoom) ? 1.0 : Math.Clamp(zoom, MinZoom, MaxZoom);
+
+    public static double StepZoom(double current, bool zoomIn)
+    {
+        var safe = ClampZoom(current);
+        var next = zoomIn ? safe * ZoomStepFactor : safe / ZoomStepFactor;
+        return Math.Round(ClampZoom(next), 2);
+    }
 }

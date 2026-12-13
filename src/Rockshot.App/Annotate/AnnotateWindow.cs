@@ -7,9 +7,11 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using Rockshot.App.Clipboard;
 using Rockshot.App.Infrastructure;
 using Rockshot.App.Theme;
@@ -58,6 +60,11 @@ internal sealed class AnnotateWindow : Window
     private bool dragging;
     private SKPoint dragStart;
     private AnnotationItem? liveItem;
+    private AnnotationItem? selectedItem;
+    private bool isModalOpen;
+    private Button? copyButton;
+    private TextBlock? copyButtonLabel;
+    private DispatcherTimer? copyFlashTimer;
 
     public AnnotateDocument Document => doc;
 
@@ -119,7 +126,12 @@ internal sealed class AnnotateWindow : Window
         root.Children.Add(new Border { Padding = new Thickness(14), Child = canvasFrame });
         Content = root;
 
-        KeyDown += OnEditorKeyDown;
+        AddHandler(KeyDownEvent, OnEditorKeyDown, RoutingStrategies.Tunnel);
+        Closed += (_, _) =>
+        {
+            copyFlashTimer?.Stop();
+            copyFlashTimer = null;
+        };
         RebuildInspector();
         RefreshCanvas();
     }
@@ -196,7 +208,7 @@ internal sealed class AnnotateWindow : Window
                 UiKit.ActionButton("Auto Redact", () => _ = AutoRedactSensitiveAsync(), height: 28),
                 UiKit.ActionButton("Watermark", AddWatermark, height: 28),
                 UiKit.ActionButton("3D Mockup", () => MockupWindow.Open(RenderExport()), height: 28),
-                UiKit.ActionButton(L10n.T("qa.copy"), CopyExport, iconPath: Icons.Copy, height: 28),
+                BuildCopyActionButton(),
                 UiKit.ActionButton(L10n.T("qa.save"), () => _ = SaveAsync(), primary: true, iconPath: Icons.Save, height: 28),
                 UiKit.IconButton(Icons.Cloud, "Cloud Share", ShareExport, size: 28),
             },
@@ -216,6 +228,40 @@ internal sealed class AnnotateWindow : Window
                 },
             },
         };
+    }
+
+    private Button BuildCopyActionButton()
+    {
+        copyButtonLabel = new TextBlock
+        {
+            Text = L10n.T("annotate.copy"),
+            VerticalAlignment = VerticalAlignment.Center,
+            FontSize = 12.5,
+            Foreground = Palette.BText,
+        };
+        var content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { Palette.Icon(Icons.Copy, 14, Palette.BText), copyButtonLabel },
+        };
+        copyButton = new Button
+        {
+            Content = content,
+            Height = 28,
+            Padding = new Thickness(12, 0),
+            CornerRadius = new CornerRadius(7),
+            Background = Palette.BCardBg,
+            BorderBrush = Palette.BStroke,
+            BorderThickness = new Thickness(1),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        ToolTip.SetTip(copyButton, UiKit.StyledTip(L10n.T("annotate.copyShortcutHint")));
+        copyButton.Click += (_, _) => CopyExport();
+        return copyButton;
     }
 
     private void RebuildInspector()
@@ -359,6 +405,8 @@ internal sealed class AnnotateWindow : Window
     private void SelectTool(AnnotateTool tool)
     {
         activeTool = tool;
+        if (tool != AnnotateTool.Select)
+            selectedItem = null;
         statusLabel.Text = $"Tool: {activeTool} · {doc.BaseImage.Width}×{doc.BaseImage.Height} · {doc.Items.Count} annotations";
     }
 
@@ -379,6 +427,27 @@ internal sealed class AnnotateWindow : Window
             (float)(pos.Y * doc.BaseImage.Height / h));
     }
 
+    private AnnotationItem? FindAnnotationAt(SKPoint pt)
+    {
+        const float tol = 12f;
+        for (var i = doc.Items.Count - 1; i >= 0; i--)
+        {
+            var item = doc.Items[i];
+            var hit = item switch
+            {
+                BoxAnnotation b => SKRect.Inflate(AnnotateRenderer.Normalize(b.Rect), tol, tol).Contains(pt),
+                CounterAnnotation c => double.Hypot(pt.X - c.Center.X, pt.Y - c.Center.Y) <= 20,
+                StampAnnotation s => double.Hypot(pt.X - s.Center.X, pt.Y - s.Center.Y) <= 28,
+                TextAnnotation t => Math.Abs(pt.X - t.Origin.X) <= 120 && Math.Abs(pt.Y - t.Origin.Y) <= 28,
+                LineAnnotation l => Math.Min(l.A.X, l.B.X) - tol <= pt.X && pt.X <= Math.Max(l.A.X, l.B.X) + tol
+                                    && Math.Min(l.A.Y, l.B.Y) - tol <= pt.Y && pt.Y <= Math.Max(l.A.Y, l.B.Y) + tol,
+                _ => false,
+            };
+            if (hit) return item;
+        }
+        return null;
+    }
+
     private void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(previewImage).Properties.IsLeftButtonPressed) return;
@@ -387,6 +456,14 @@ internal sealed class AnnotateWindow : Window
 
         switch (activeTool)
         {
+            case AnnotateTool.Select:
+                selectedItem = FindAnnotationAt(dragStart);
+                dragging = false;
+                statusLabel.Text = selectedItem is not null
+                    ? $"Selected {selectedItem.GetType().Name} · Esc to deselect"
+                    : $"Tool: {activeTool} · {doc.BaseImage.Width}×{doc.BaseImage.Height} · {doc.Items.Count} items";
+                break;
+
             case AnnotateTool.Counter:
                 doc.Commit(() => doc.Items.Add(new CounterAnnotation { Center = dragStart, Number = doc.NextCounterNumber(), Color = activeColor }));
                 dragging = false;
@@ -618,19 +695,46 @@ internal sealed class AnnotateWindow : Window
     {
         using var bmp = RenderExport();
         CopyBitmap?.Invoke(bmp);
-        statusLabel.Text = "Copied annotated image to clipboard";
+        statusLabel.Text = $"{L10n.T("annotate.copied")} · {bmp.Width}×{bmp.Height}";
+        FlashCopyFeedback();
+    }
+
+    private void FlashCopyFeedback()
+    {
+        if (copyButtonLabel is null) return;
+        copyFlashTimer?.Stop();
+        copyButtonLabel.Text = L10n.T("annotate.copied");
+        copyButtonLabel.Foreground = Palette.BSuccess;
+        copyFlashTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.2) };
+        copyFlashTimer.Tick += (_, _) =>
+        {
+            copyFlashTimer.Stop();
+            copyFlashTimer = null;
+            copyButtonLabel.Text = L10n.T("annotate.copy");
+            copyButtonLabel.Foreground = Palette.BText;
+        };
+        copyFlashTimer.Start();
     }
 
     private async Task SaveAsync()
     {
         if (string.IsNullOrEmpty(backingPath))
         {
-            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            isModalOpen = true;
+            IStorageFile? file;
+            try
             {
-                Title = "Save Annotated Image",
-                DefaultExtension = "png",
-                SuggestedFileName = $"Rockshot_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.png",
-            });
+                file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+                {
+                    Title = "Save Annotated Image",
+                    DefaultExtension = "png",
+                    SuggestedFileName = $"Rockshot_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.png",
+                });
+            }
+            finally
+            {
+                isModalOpen = false;
+            }
             if (file is null) return;
             backingPath = file.Path.LocalPath;
         }
@@ -651,6 +755,7 @@ internal sealed class AnnotateWindow : Window
 
     private async Task<string?> ShowInputDialogAsync(string title, TextBox input)
     {
+        isModalOpen = true;
         var tcs = new TaskCompletionSource<string?>();
         Window? dlg = null;
         dlg = new Window
@@ -682,19 +787,57 @@ internal sealed class AnnotateWindow : Window
             },
         };
         dlg.Closed += (_, _) => tcs.TrySetResult(null);
-        dlg.Show(this);
-        return await tcs.Task;
+        try
+        {
+            dlg.Show(this);
+            return await tcs.Task;
+        }
+        finally
+        {
+            isModalOpen = false;
+        }
     }
 
     private void OnEditorKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        var isEditingText = FocusManager?.GetFocusedElement() is TextBox;
+        var hasCtrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        var hasAltOrShift = e.KeyModifiers.HasFlag(KeyModifiers.Alt) || e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+
+        var copyAction = AnnotateShortcutRules.ResolveCopyShortcut(
+            isCtrlC: hasCtrl && !hasAltOrShift && e.Key == Key.C,
+            isEnter: e.Key is Key.Enter or Key.Return,
+            hasControlModifier: hasCtrl,
+            hasAltOrShiftModifier: hasAltOrShift,
+            hasSelectedAnnotation: selectedItem is not null,
+            isEditingText: isEditingText,
+            isInCropMode: activeTool == AnnotateTool.Crop,
+            isModalOpen: isModalOpen);
+
+        if (copyAction == AnnotateShortcutAction.CopyComposite)
+        {
+            CopyExport();
+            e.Handled = true;
+            return;
+        }
+        if (copyAction == AnnotateShortcutAction.CopyCompositeAndClose)
+        {
+            CopyExport();
+            doc.Dirty = false;
+            Close();
+            e.Handled = true;
+            return;
+        }
+
+        if (isEditingText || isModalOpen) return;
+
+        if (hasCtrl)
         {
             if (e.Key == Key.Z) { if (doc.Undo()) RefreshCanvas(); e.Handled = true; return; }
             if (e.Key == Key.Y) { if (doc.Redo()) RefreshCanvas(); e.Handled = true; return; }
-            if (e.Key == Key.C) { CopyExport(); e.Handled = true; return; }
             if (e.Key == Key.S) { _ = SaveAsync(); e.Handled = true; return; }
             if (e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.E) { SelectTool(AnnotateTool.InPlaceText); e.Handled = true; return; }
+            return;
         }
 
         switch (e.Key)
@@ -714,7 +857,10 @@ internal sealed class AnnotateWindow : Window
             case Key.C: SelectTool(AnnotateTool.Crop); break;
             case Key.M: SelectTool(AnnotateTool.Magnifier); break;
             case Key.U: SelectTool(AnnotateTool.Measure); break;
-            case Key.Escape: Close(); break;
+            case Key.Escape:
+                if (selectedItem is not null) { selectedItem = null; RefreshCanvas(); }
+                else Close();
+                break;
         }
     }
 

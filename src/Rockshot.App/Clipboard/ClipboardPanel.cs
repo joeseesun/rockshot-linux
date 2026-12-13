@@ -371,6 +371,13 @@ internal sealed class ClipboardPanel : Window
         Grid.SetColumn(textStack, 1);
 
         var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        if (item.Tags.Count > 0)
+        {
+            foreach (var tag in item.Tags.Take(2))
+                right.Children.Add(UiKit.Pill("#" + tag, Palette.BSelectedBg, Palette.BAccent));
+            if (item.Tags.Count > 2)
+                right.Children.Add(UiKit.Pill($"+{item.Tags.Count - 2}"));
+        }
         if (item.IsFavorite)
             right.Children.Add(Palette.Icon(Icons.Star, 13, Palette.BWarning));
         Grid.SetColumn(right, 2);
@@ -522,7 +529,99 @@ internal sealed class ClipboardPanel : Window
             });
         }
 
+        body.Children.Add(BuildTagEditorSection(item));
+
         previewHost.Child = new ScrollViewer { Content = body };
+    }
+
+    private Control BuildTagEditorSection(FeedItem item)
+    {
+        var section = new StackPanel { Spacing = 6, Margin = new Thickness(0, 4, 0, 0) };
+        section.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                Palette.Icon(Icons.Tag, 12, Palette.BTextMuted),
+                new TextBlock
+                {
+                    Text = L10n.T("panel.tagsLabel"),
+                    FontSize = 11,
+                    FontWeight = FontWeight.SemiBold,
+                    Foreground = Palette.BTextMuted,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+            },
+        });
+
+        if (item.Tags.Count > 0)
+        {
+            var pillWrap = new WrapPanel { Orientation = Orientation.Horizontal };
+            foreach (var tag in item.Tags)
+            {
+                var t = tag;
+                var chipBtn = new Button
+                {
+                    Content = new TextBlock { Text = $"#{t} ×", FontSize = 11, Foreground = Palette.BAccent },
+                    Background = Palette.BSelectedBg,
+                    BorderBrush = Palette.BStroke,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(99),
+                    Padding = new Thickness(8, 2),
+                    Margin = new Thickness(0, 0, 5, 5),
+                    Cursor = new Cursor(StandardCursorType.Hand),
+                };
+                chipBtn.Click += (_, _) =>
+                {
+                    var remaining = item.Tags.Where(x => !string.Equals(x, t, StringComparison.OrdinalIgnoreCase)).ToList();
+                    library.SetTags(item, remaining);
+                };
+                pillWrap.Children.Add(chipBtn);
+            }
+            section.Children.Add(pillWrap);
+        }
+
+        var tagBox = new TextBox
+        {
+            Text = string.Join(", ", item.Tags),
+            Watermark = L10n.T("panel.tagsHint"),
+            Height = 30,
+            FontSize = 12,
+            CornerRadius = new CornerRadius(7),
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Background = Palette.BSidebarBg,
+        };
+
+        void CommitTags()
+        {
+            var raw = (tagBox.Text ?? string.Empty)
+                .Split([',', '，'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            library.SetTags(item, raw);
+            Toast?.Invoke(L10n.T("panel.tagsSaved"));
+        }
+
+        tagBox.KeyDown += (_, e) =>
+        {
+            if (e.Key is Key.Enter or Key.Return)
+            {
+                CommitTags();
+                e.Handled = true;
+            }
+        };
+
+        var saveBtn = UiKit.ActionButton(L10n.T("panel.tagsSave"), CommitTags, height: 30);
+        saveBtn.Cursor = new Cursor(StandardCursorType.Hand);
+        saveBtn.Margin = new Thickness(6, 0, 0, 0);
+
+        var row = new DockPanel();
+        DockPanel.SetDock(saveBtn, Dock.Right);
+        row.Children.Add(saveBtn);
+        row.Children.Add(tagBox);
+        section.Children.Add(row);
+
+        return section;
     }
 
     private void ActivateItem(FeedItem item)
@@ -537,6 +636,9 @@ internal sealed class ClipboardPanel : Window
     private void OnPanelKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape) { Hide(); e.Handled = true; return; }
+        var focused = FocusManager?.GetFocusedElement();
+        if (focused is TextBox && !ReferenceEquals(focused, searchBox)) return;
+
         if (e.Key == Key.Down && items.Count > 0)
         {
             selectedIndex = Math.Min(items.Count - 1, selectedIndex + 1);

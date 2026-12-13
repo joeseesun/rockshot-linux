@@ -94,4 +94,43 @@ public class ScrollStitcherTests
         Assert.Equal(ScrollStepKind.LimitReached, result.Kind);
         Assert.Equal(400, stitcher.Compose().Height);
     }
+
+    [Fact]
+    public void ScrollCaptureRulesComputeSafeInteriorTargetHudPositionAndAutoStop()
+    {
+        var (tx, ty) = ScrollCaptureRules.ComputeSafeScrollTarget(
+            rectLeft: 100, rectTop: 80, rectWidth: 600, rectHeight: 500,
+            hudX: 130, hudY: 592, hudWidth: 540, hudHeight: 44);
+        Assert.InRange(tx, 132, 664); // avoids left margin and right scrollbar gutter
+        Assert.InRange(ty, 112, 548);
+
+        // When HUD overlaps the default center, safe target shifts away from the HUD
+        var (avoidX, avoidY) = ScrollCaptureRules.ComputeSafeScrollTarget(
+            rectLeft: 100, rectTop: 100, rectWidth: 600, rectHeight: 400,
+            hudX: 150, hudY: 280, hudWidth: 500, hudHeight: 44);
+        Assert.InRange(avoidX, 132, 664);
+        Assert.True(avoidY < 274 || avoidY > 330, $"Expected safe target Y ({avoidY}) outside HUD [274..330]");
+
+        // HUD sits below capture region when room is available
+        var (hx, hy) = ScrollCaptureRules.ComputeHudPosition(
+            rectLeft: 200, rectTop: 100, rectWidth: 600, rectHeight: 400,
+            hudWidth: 500, hudHeight: 44,
+            workX: 0, workY: 0, workWidth: 1920, workHeight: 1080);
+        Assert.Equal(250, hx);
+        Assert.Equal(512, hy);
+
+        // HUD flips above capture region when capture touches bottom of screen
+        var (_, flippedY) = ScrollCaptureRules.ComputeHudPosition(
+            rectLeft: 200, rectTop: 650, rectWidth: 600, rectHeight: 420,
+            hudWidth: 500, hudHeight: 44,
+            workX: 0, workY: 0, workWidth: 1920, workHeight: 1080);
+        Assert.Equal(594, flippedY);
+
+        Assert.Equal("820 × 2,460 px", ScrollCaptureRules.FormatHeightReadout(820, 2460));
+
+        Assert.False(ScrollCaptureRules.ShouldStopAutoScroll(ScrollStepKind.Appended, 0));
+        Assert.False(ScrollCaptureRules.ShouldStopAutoScroll(ScrollStepKind.Unchanged, 2));
+        Assert.True(ScrollCaptureRules.ShouldStopAutoScroll(ScrollStepKind.Unchanged, 3));
+        Assert.True(ScrollCaptureRules.ShouldStopAutoScroll(ScrollStepKind.LimitReached, 0));
+    }
 }

@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 无外部依赖（纯几何、像素滤波、图像变换与虚线规则）
- * [OUTPUT]: ArrowPathStyle、ArrowBodyStyle、LineDashStyle、BlurStyle、ImageTransformKind、
- *           LineDashRules、ArrowGeometryMath、RedactionPixelOps、ImageTransformMath
+ * [OUTPUT]: ArrowPathStyle、ArrowBodyStyle、LineDashStyle、BlurStyle、ImageTransformKind、AnnotateShortcutAction、
+ *           LineDashRules、ArrowGeometryMath、RedactionPixelOps、ImageTransformMath、AnnotateShortcutRules
  * [POS]: 标注编辑器第二波核心功能的纯 .NET 规则与算法底座（无 WPF 依赖，macOS/Windows 均可通过 Core 单测）。
  *        App 层 AnnotateDocument、AnnotateRenderer、AnnotateCanvas、AnnotateToolOptionsBar 共用这些契约。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -461,5 +461,44 @@ public static class ImageTransformMath
             }
         }
         return (dst, outW, outH);
+    }
+}
+
+public enum AnnotateShortcutAction
+{
+    None,
+    CopyComposite,
+    CopyCompositeAndClose,
+}
+
+/// <summary>标注编辑器 Snipaste/微信风格快捷复制守卫（Issue #11）：Ctrl+C 整图复制、Enter/Ctrl+Enter 复制并关闭。</summary>
+public static class AnnotateShortcutRules
+{
+    public static AnnotateShortcutAction ResolveCopyShortcut(
+        bool isCtrlC,
+        bool isEnter,
+        bool hasControlModifier,
+        bool hasAltOrShiftModifier,
+        bool hasSelectedAnnotation,
+        bool isEditingText,
+        bool isInCropMode,
+        bool isModalOpen)
+    {
+        if (isModalOpen || isEditingText)
+            return AnnotateShortcutAction.None;
+
+        if (isCtrlC)
+            return hasSelectedAnnotation ? AnnotateShortcutAction.None : AnnotateShortcutAction.CopyComposite;
+
+        if (isEnter && !hasAltOrShiftModifier)
+        {
+            if (isInCropMode)
+                return AnnotateShortcutAction.None;
+            // Plain Enter or Ctrl+Enter copies the composite annotated image and closes.
+            _ = hasControlModifier;
+            return AnnotateShortcutAction.CopyCompositeAndClose;
+        }
+
+        return AnnotateShortcutAction.None;
     }
 }

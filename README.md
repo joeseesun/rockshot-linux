@@ -18,20 +18,20 @@
 
 ---
 
-## Download (v0.6.8)
+## Download (v0.6.9)
 
 | Package | Arch | Size | Download |
 | :--- | :--- | :--- | :--- |
-| Debian / Ubuntu `.deb` | `x86_64` (`amd64`) | ~55 MB | [rockshot_0.6.8_amd64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.8/rockshot_0.6.8_amd64.deb) |
-| Debian / Ubuntu `.deb` | `arm64` (`aarch64`) | ~53 MB | [rockshot_0.6.8_arm64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.8/rockshot_0.6.8_arm64.deb) |
-| Portable `.tar.gz` | `x86_64` | ~69 MB | [rockshot-0.6.8-linux-x64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.8/rockshot-0.6.8-linux-x64.tar.gz) |
-| Portable `.tar.gz` | `arm64` | ~67 MB | [rockshot-0.6.8-linux-arm64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.8/rockshot-0.6.8-linux-arm64.tar.gz) |
-| Checksums | — | — | [SHA256SUMS.txt](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.8/SHA256SUMS.txt) |
+| Debian / Ubuntu `.deb` | `x86_64` (`amd64`) | ~55 MB | [rockshot_0.6.9_amd64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.9/rockshot_0.6.9_amd64.deb) |
+| Debian / Ubuntu `.deb` | `arm64` (`aarch64`) | ~53 MB | [rockshot_0.6.9_arm64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.9/rockshot_0.6.9_arm64.deb) |
+| Portable `.tar.gz` | `x86_64` | ~69 MB | [rockshot-0.6.9-linux-x64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.9/rockshot-0.6.9-linux-x64.tar.gz) |
+| Portable `.tar.gz` | `arm64` | ~67 MB | [rockshot-0.6.9-linux-arm64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.9/rockshot-0.6.9-linux-arm64.tar.gz) |
+| Checksums | — | — | [SHA256SUMS.txt](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.9/SHA256SUMS.txt) |
 
 ### Quick Install (Ubuntu / Debian)
 ```bash
-curl -LO https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.8/rockshot_0.6.8_amd64.deb
-sudo apt install ./rockshot_0.6.8_amd64.deb
+curl -LO https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.9/rockshot_0.6.9_amd64.deb
+sudo apt install ./rockshot_0.6.9_amd64.deb
 ```
 
 Optional runtime tools for full X11/Wayland capture, offline OCR, and screen recording:
@@ -45,12 +45,13 @@ sudo apt install wl-clipboard grim wf-recorder tesseract-ocr tesseract-ocr-chi-s
 
 ---
 
-## Highlights
-- **Capture**: Fullscreen, frozen-screen area selection (bottom-center frosted mode pill `Region / Window A / Refreeze F`, `A` or pre-drag `Space` to toggle Region ⇄ Window mode, `F` to re-freeze the current frame in place, dual-contrast crosshair + 8× pixel magnifier with `C`/`X`/`Space`/`T` + rotating contextual shortcut tips), active window snap, delayed capture, scrolling capture, color picker, screen measure.
-- **Annotate**: Unified SkiaSharp engine with all vector tools (`V R F O A L P H T N B S C M U`), bundled open-source CJK fonts (LXGW WenKai, Noto Serif SC, Noto Sans SC, SmileySans), curved/tapered arrows, mosaic/blur/skeleton/solid redaction, auto sensitive data redaction, in-place text edit (`Ctrl+Shift+E`), rotate/flip, image adjust & filters, gradient backdrops + window chrome, and 8-preset 3D Mockup.
+## Highlights (v0.6.9)
+- **Unified Collapsible Dual-Pane OCR & Translation Comparison Window**: Shared persisted left screenshot preview toggle (`comparison_window_shows_image_pane`) with zoomable original capture preview beside the editable OCR transcript (`Ctrl+Shift+2`) or Bob-style multi-service translation card (`Ctrl+Shift+1`). Clicking Translate (`Ctrl+T`) in OCR hands off both text and screenshot image in-place; collapsing returns smoothly to compact width while text-only translation stays compact.
+- **Custom API Translation Prompt-Leak Hardening (#9)**: Structured `system` + `<text>...</text>` delimiter separation for OpenAI-compatible & Anthropic endpoints, wrapper-tag stripping, and automatic prompt-leak detection with minimal direct-prompt recovery retry.
+- **Capture & Scrolling Capture HUD**: Fullscreen, frozen-screen area selection (bottom-center frosted mode pill `Region / Window A / Refreeze F`, `A` or pre-drag `Space` to toggle Region ⇄ Window mode, `F` to re-freeze in place, dual-contrast crosshair + 8× pixel magnifier), active window snap, delayed capture, and auto-starting Scrolling Capture with a high-contrast dark capsule HUD (`[Auto Scroll] | [Cancel] [Finish & Annotate] [Done]`), live pixel height readout, and safe interior scroll targeting.
+- **Annotate**: Unified SkiaSharp engine with all vector tools (`V R F O A L P H T N B S C M U`), Snipaste/WeChat copy shortcuts (`Ctrl+C` composite copy with inline feedback, `Enter`/`Ctrl+Enter` copy & close when idle, guarded against text editing/crop/modal dialogs), bundled open-source CJK fonts (LXGW WenKai, Noto Serif SC, Noto Sans SC, SmileySans), curved/tapered arrows, mosaic/blur/skeleton/solid redaction, auto sensitive data redaction, in-place text edit (`Ctrl+Shift+E`), rotate/flip, image adjust & filters, gradient backdrops + window chrome, and 8-preset 3D Mockup.
 - **Composer Studio**: Stitch, Before/After Compare, Bento layouts, Step Flow, and zero-line-break Smart Long-Image Slicer.
-- **OCR Editable Result Window (`Ctrl+Shift+2`) & Bob-Style Translate (`Ctrl+Shift+1`)**: Configurable post-OCR delivery (`[capture.ocr]` Direct Copy vs Editable Result Window with optional auto-copy and `Alt`-release single-shot flip), supporting local edits, line-break merging (`Ctrl+Shift+J`), selection-aware copy (`Ctrl+Enter`), in-card table/code/link pills, and `Ctrl+T` in-place handoff to the 0ms recognizing Bob-style translation card (Free Google + relay fallback, Bilibili Index-Translate 35B, OpenAI/Anthropic/Gemini/local AI live probe, PKCE S256 browser OAuth, and Neural TTS).
-- **Clipboard Library**: Unified clipboard + capture feed, 7 clip kinds, file families, SHA-256 dedup, slash smart search (`/shot /code /color /fav /today`), privacy guards & password manager exclusion, 12 text transforms, Copy for AI / Markdown, and FIFO/LIFO Paste Stack.
+- **Clipboard Library**: Unified clipboard + capture feed, 7 clip kinds, file families, SHA-256 dedup, **first-class screenshot & capture tag editing and `#tag` filtering (`captureTag` schema v2)**, slash smart search (`/shot /code /color /fav /today #tag`), privacy guards & password manager exclusion, 12 text transforms, Copy for AI / Markdown, and FIFO/LIFO Paste Stack.
 - **Super Pin, Recording & Cloud Share**: Borderless topmost Pin windows (`25%–400%`, pixel grid, instant OCR, right-edge Pin Shelf), FFmpeg/PipeWire MP4 & streaming GIF recording with muted-mic & discard guards, and Cloud Share (S3/R2 SigV4, WebDAV, Imgbb, Custom HTTP).
 - **X11 & Wayland Ready**: Native X11 global hotkeys, window snap, and auto-paste; Wayland sessions support `grim`/`wl-clipboard`/`wf-recorder` and one-click CLI shortcut binding (`rockshot capture area`, `rockshot open clipboard`, etc.) in GNOME / KDE / Hyprland settings.
 

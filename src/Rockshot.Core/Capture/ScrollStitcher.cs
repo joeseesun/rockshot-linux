@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 无（纯像素运算）
- * [OUTPUT]: PixelFrame（BGRA 像素帧）、ScrollStepResult、ScrollStitcher（Add 逐帧拼接、Compose 输出长图）
+ * [OUTPUT]: PixelFrame（BGRA 像素帧）、ScrollStepResult、ScrollStitcher（Add 逐帧拼接、Compose 输出长图）、ScrollCaptureAction、ScrollCaptureRules（滚动截图安全内点定位、HUD 位置与高度读数格式化）
  * [POS]: 滚动长截图的拼接核心，参照 macOS 版 ScrollingCaptureGlobalMatcher 与 StickyEdges 的思路重写：
  *        1. 吸顶栏与底栏：上下两帧逐行相同的连续行，不参与匹配，最后各保留一份。
  *        2. 位移搜索：每行取若干列的亮度与边缘强度做签名，枚举位移求平均差，取最小者；
@@ -197,4 +197,85 @@ public sealed class ScrollStitcher
         Buffer.BlockCopy(f.Bgra, y * stride, row, 0, stride);
         return row;
     }
+}
+
+public enum ScrollCaptureAction
+{
+    Cancel,
+    Done,
+    FinishAndAnnotate,
+}
+
+/// <summary>滚动长截图 HUD 定位、安全内点滚轮目标与自动滚动终止的纯规则。</summary>
+public static class ScrollCaptureRules
+{
+    public const int ConsecutiveUnchangedStopThreshold = 3;
+
+    /// <summary>计算选区内部安全的自动滚轮注入点：避开四边边缘、右侧滚动条槽位以及 HUD 胶囊区域。</summary>
+    public static (int X, int Y) ComputeSafeScrollTarget(
+        int rectLeft, int rectTop, int rectWidth, int rectHeight,
+        int hudX, int hudY, int hudWidth, int hudHeight)
+    {
+        var safeW = Math.Max(1, rectWidth);
+        var safeH = Math.Max(1, rectHeight);
+        var insetX = Math.Min(32, safeW / 4);
+        var rightGutter = safeW > 120 ? 36 : Math.Min(16, safeW / 4);
+        var insetY = Math.Min(32, safeH / 4);
+
+        var minX = rectLeft + insetX;
+        var maxX = Math.Max(minX, rectLeft + safeW - rightGutter);
+        var minY = rectTop + insetY;
+        var maxY = Math.Max(minY, rectTop + safeH - insetY);
+
+        var x = (minX + maxX) / 2;
+        var y = (minY + maxY) / 2;
+
+        if (hudWidth > 0 && hudHeight > 0 && PointInRect(x, y, hudX - 6, hudY - 6, hudWidth + 12, hudHeight + 12))
+        {
+            var aboveHud = Math.Clamp(hudY - 24, minY, maxY);
+            var belowHud = Math.Clamp(hudY + hudHeight + 24, minY, maxY);
+            if (!PointInRect(x, aboveHud, hudX - 6, hudY - 6, hudWidth + 12, hudHeight + 12))
+                y = aboveHud;
+            else if (!PointInRect(x, belowHud, hudX - 6, hudY - 6, hudWidth + 12, hudHeight + 12))
+                y = belowHud;
+        }
+
+        return (x, y);
+    }
+
+    /// <summary>把 HUD 胶囊放在选区正下方（贴底时翻到选区正上方），并夹紧在屏幕工作区内。</summary>
+    public static (int X, int Y) ComputeHudPosition(
+        int rectLeft, int rectTop, int rectWidth, int rectHeight,
+        int hudWidth, int hudHeight,
+        int workX, int workY, int workWidth, int workHeight,
+        int gap = 12)
+    {
+        var preferredX = rectLeft + (rectWidth - hudWidth) / 2;
+        var maxX = workX + Math.Max(0, workWidth - hudWidth);
+        var x = Math.Clamp(preferredX, workX + 8, Math.Max(workX + 8, maxX - 8));
+
+        var belowY = rectTop + rectHeight + gap;
+        var aboveY = rectTop - hudHeight - gap;
+        var maxY = workY + Math.Max(0, workHeight - hudHeight);
+
+        int y;
+        if (belowY + hudHeight <= workY + workHeight - 8)
+            y = belowY;
+        else if (aboveY >= workY + 8)
+            y = aboveY;
+        else
+            y = Math.Clamp(rectTop + rectHeight - hudHeight - gap, workY + 8, Math.Max(workY + 8, maxY - 8));
+
+        return (x, y);
+    }
+
+    public static string FormatHeightReadout(int width, int height) =>
+        $"{Math.Max(0, width)} × {Math.Max(0, height):N0} px";
+
+    public static bool ShouldStopAutoScroll(ScrollStepKind kind, int consecutiveUnchanged) =>
+        kind == ScrollStepKind.LimitReached
+        || (kind == ScrollStepKind.Unchanged && consecutiveUnchanged >= ConsecutiveUnchangedStopThreshold);
+
+    private static bool PointInRect(int px, int py, int rx, int ry, int rw, int rh) =>
+        px >= rx && px <= rx + rw && py >= ry && py <= ry + rh;
 }

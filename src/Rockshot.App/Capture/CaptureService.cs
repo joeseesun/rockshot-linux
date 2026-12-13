@@ -23,7 +23,8 @@ internal sealed record CapturedShot(
     string? AppName = null,
     string? WindowTitle = null,
     bool PinImmediately = false,
-    bool AltHeld = false);
+    bool AltHeld = false,
+    bool AnnotateImmediately = false);
 
 internal sealed class CaptureService
 {
@@ -190,7 +191,7 @@ internal sealed class CaptureService
         return await AreaAsync();
     }
 
-    public async Task<CapturedShot?> ScrollingAsync(int maxSteps = 12, CancellationToken ct = default)
+    public async Task<CapturedShot?> ScrollingAsync(CancellationToken ct = default)
     {
         var first = await AreaAsync();
         if (first is null) return null;
@@ -199,18 +200,98 @@ internal sealed class CaptureService
         var stitcher = new ScrollStitcher();
         stitcher.Add(ToPixelFrame(first.Image));
 
-        for (var step = 0; step < maxSteps && !ct.IsCancellationRequested; step++)
+        var hud = new ScrollingCaptureHud(stitcher.Width, stitcher.Height);
+        var decision = new TaskCompletionSource<ScrollCaptureAction>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var autoScrolling = false;
+        var consecutiveUnchanged = 0;
+
+        hud.AutoScrollToggleRequested += () =>
         {
-            if (!clipboard.SendScrollWheelDown(4)) break;
-            await Task.Delay(260, ct);
-            using var next = LinuxScreenGrabber.GrabRegion(rect, includeCursor: false, caps);
-            var added = stitcher.Add(ToPixelFrame(next.Bitmap));
-            if (added.Kind is ScrollStepKind.Unchanged or ScrollStepKind.NoMatch or ScrollStepKind.LimitReached) break;
-        }
+            autoScrolling = !autoScrolling;
+            consecutiveUnchanged = 0;
+            hud.SetAutoScrolling(autoScrolling);
+        };
+        hud.Completed += action => decision.TrySetResult(action);
+        hud.Closed += (_, _) => decision.TrySetResult(ScrollCaptureAction.Cancel);
+
+        hud.Show();
+        hud.PositionNear(rect);
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var loopTask = Task.Run(async () =>
+        {
+            while (!linked.IsCancellationRequested && !decision.Task.IsCompleted)
+            {
+                try
+                {
+                    if (autoScrolling)
+                    {
+                        var (hx, hy, hw, hh) = await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(hud.GetPhysicalBounds);
+                        var (sx, sy) = ScrollCaptureRules.ComputeSafeScrollTarget(
+                            rect.Left, rect.Top, rect.Width, rect.Height, hx, hy, hw, hh);
+                        if (!clipboard.SendScrollWheelDownAt(sx, sy, clicks: 4))
+                        {
+                            autoScrolling = false;
+                            Avalonia.Threading.Dispatcher.UIThread.Post(() => hud.SetAutoScrolling(false));
+                        }
+                        await Task.Delay(260, linked.Token);
+                    }
+                    else
+                    {
+                        await Task.Delay(180, linked.Token);
+                    }
+
+                    using var next = LinuxScreenGrabber.GrabRegion(rect, includeCursor: false, caps);
+                    var added = stitcher.Add(ToPixelFrame(next.Bitmap));
+                    if (added.Kind == ScrollStepKind.Appended)
+                    {
+                        consecutiveUnchanged = 0;
+                        var w = stitcher.Width;
+                        var h = stitcher.Height;
+                        Avalonia.Threading.Dispatcher.UIThread.Post(() => hud.UpdateReadout(w, h));
+                    }
+                    else if (added.Kind == ScrollStepKind.Unchanged)
+                    {
+                        consecutiveUnchanged++;
+                    }
+
+                    if (autoScrolling && ScrollCaptureRules.ShouldStopAutoScroll(added.Kind, consecutiveUnchanged))
+                    {
+                        autoScrolling = false;
+                        Avalonia.Threading.Dispatcher.UIThread.Post(() => hud.SetAutoScrolling(false));
+                    }
+                    if (added.Kind == ScrollStepKind.LimitReached)
+                    {
+                        var w = stitcher.Width;
+                        var h = stitcher.Height;
+                        Avalonia.Threading.Dispatcher.UIThread.Post(() => hud.UpdateReadout(w, h));
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"Scrolling capture step failed: {ex.Message}");
+                    await Task.Delay(200, linked.Token);
+                }
+            }
+        }, linked.Token);
+
+        var action = await decision.Task;
+        linked.Cancel();
+        try { await loopTask; } catch { }
+        try { hud.Close(); } catch { }
+
+        first.Image.Dispose();
+        if (action == ScrollCaptureAction.Cancel) return null;
 
         var stitched = stitcher.Compose();
-        first.Image.Dispose();
-        return new CapturedShot(FromPixelFrame(stitched), new SKRectI(rect.Left, rect.Top, rect.Left + stitched.Width, rect.Top + stitched.Height));
+        return new CapturedShot(
+            FromPixelFrame(stitched),
+            new SKRectI(rect.Left, rect.Top, rect.Left + stitched.Width, rect.Top + stitched.Height),
+            AnnotateImmediately: action == ScrollCaptureAction.FinishAndAnnotate);
     }
 
     public static PixelFrame ToPixelFrame(SKBitmap bmp)

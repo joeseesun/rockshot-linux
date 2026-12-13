@@ -367,11 +367,23 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
             shot.ScreenRect,
             copyText: CopyOcrText,
             copyTable: CopyOcrTable,
-            onTranslate: (text, anchorPos, isPinned, _) =>
-                OpenTranslationCard(text, initialPinned: isPinned, initialPosition: anchorPos),
+            onTranslate: (text, anchorPos, isPinned, _, handoffImage) =>
+            {
+                using (handoffImage)
+                {
+                    OpenTranslationCard(text, initialPinned: isPinned, initialPosition: anchorPos, capturedImage: handoffImage);
+                }
+            },
             resnipAsync: onSelected => ResnipForOcrCardAsync(autoCopy, onSelected),
             openSettings: () => SettingsWindow.ShowSingle(services, "ocr"),
-            sourceAppName: shot.AppName);
+            sourceAppName: shot.AppName,
+            capturedImage: shot.Image,
+            getShowsImagePane: () => services.Config.Capture.ComparisonWindowShowsImagePane,
+            setShowsImagePane: show =>
+            {
+                services.Config.Capture.ComparisonWindowShowsImagePane = show;
+                services.SaveConfig();
+            });
 
         var recognized = await RecognizeShotForCardAsync(shot, autoCopy);
         if (!string.IsNullOrWhiteSpace(recognized.ErrorMessage))
@@ -382,11 +394,11 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
         card.CompleteRecognition(recognized.Text, recognized.Structured, recognized.AutoCopied, recognized.IsQrCode, recognized.SourceAppName);
     }
 
-    private async Task<OcrResnipResult?> ResnipForOcrCardAsync(bool autoCopy, Action<SKRectI> onSelected)
+    private async Task<OcrResnipResult?> ResnipForOcrCardAsync(bool autoCopy, Action<SKRectI, SKBitmap?> onSelected)
     {
         var shot = await Capture.AreaAsync(tipMode: Rockshot.Core.Capture.CaptureTipMode.Text);
         if (shot is null) return null;
-        onSelected(shot.ScreenRect);
+        onSelected(shot.ScreenRect, shot.Image);
         return await RecognizeShotForCardAsync(shot, autoCopy);
     }
 
@@ -447,7 +459,7 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
     {
         var shot = await Capture.AreaAsync(tipMode: Rockshot.Core.Capture.CaptureTipMode.Text);
         if (shot is null) return;
-        var card = OpenRecognizingTranslationCard();
+        var card = OpenRecognizingTranslationCard(capturedImage: shot.Image);
         try
         {
             var ocr = await LinuxOcrEngine.RecognizeAsync(shot.Image);
@@ -476,7 +488,7 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
             using var bmp = services.Library.LoadImage(item);
             if (bmp is null) return;
             var ocr = await LinuxOcrEngine.RecognizeAsync(bmp);
-            OpenTranslationCard(ocr.PlainText);
+            OpenTranslationCard(ocr.PlainText, capturedImage: bmp);
         }
         else if (item is ClipFeedItem cf)
         {
@@ -484,17 +496,21 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
         }
     }
 
-    public TranslationCard OpenRecognizingTranslationCard()
+    public TranslationCard OpenRecognizingTranslationCard(SKBitmap? capturedImage = null)
     {
-        var card = CreateTranslationCard("", autoStart: false);
+        var card = CreateTranslationCard("", autoStart: false, capturedImage: capturedImage);
         card.EnterRecognizingState();
         card.Show();
         return card;
     }
 
-    public TranslationCard OpenTranslationCard(string text, bool initialPinned = false, PixelPoint? initialPosition = null)
+    public TranslationCard OpenTranslationCard(
+        string text,
+        bool initialPinned = false,
+        PixelPoint? initialPosition = null,
+        SKBitmap? capturedImage = null)
     {
-        var card = CreateTranslationCard(text, autoStart: true, initialPinned: initialPinned, initialPosition: initialPosition);
+        var card = CreateTranslationCard(text, autoStart: true, initialPinned: initialPinned, initialPosition: initialPosition, capturedImage: capturedImage);
         card.Show();
         if (initialPosition is { } pos)
             card.Position = pos;
@@ -502,7 +518,12 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
         return card;
     }
 
-    private TranslationCard CreateTranslationCard(string text, bool autoStart, bool initialPinned = false, PixelPoint? initialPosition = null) =>
+    private TranslationCard CreateTranslationCard(
+        string text,
+        bool autoStart,
+        bool initialPinned = false,
+        PixelPoint? initialPosition = null,
+        SKBitmap? capturedImage = null) =>
         new(
             text,
             services.Config.Translate,
@@ -511,17 +532,32 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
                 services.ClipboardMonitor.SuppressSelfWrite();
                 services.ClipboardBackend.WriteText(copied);
             },
-            resnipAsync: async () =>
+            resnipAsync: async onSelected =>
             {
                 var shot = await Capture.AreaAsync(tipMode: Rockshot.Core.Capture.CaptureTipMode.Text);
                 if (shot is null) return null;
-                try { return (await LinuxOcrEngine.RecognizeAsync(shot.Image)).PlainText; }
-                finally { shot.Image.Dispose(); }
+                try
+                {
+                    onSelected(shot.Image);
+                    var ocr = await LinuxOcrEngine.RecognizeAsync(shot.Image);
+                    return new TranslationResnipResult(ocr.PlainText);
+                }
+                finally
+                {
+                    shot.Image.Dispose();
+                }
             },
             openSettings: () => SettingsWindow.ShowSingle(services, "translate"),
             autoStart: autoStart,
             initialPinned: initialPinned,
-            initialPosition: initialPosition);
+            initialPosition: initialPosition,
+            capturedImage: capturedImage,
+            getShowsImagePane: () => services.Config.Capture.ComparisonWindowShowsImagePane,
+            setShowsImagePane: show =>
+            {
+                services.Config.Capture.ComparisonWindowShowsImagePane = show;
+                services.SaveConfig();
+            });
 
     private void OpenLatestInAnnotate()
     {
@@ -560,7 +596,14 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
     {
         using var bmp = ImageCodec.Load(shot.Path);
         var ocr = await LinuxOcrEngine.RecognizeAsync(bmp);
-        Dispatcher.UIThread.Post(() => OpenTranslationCard(ocr.PlainText));
+        var copy = bmp.Copy();
+        Dispatcher.UIThread.Post(() =>
+        {
+            using (copy)
+            {
+                OpenTranslationCard(ocr.PlainText, capturedImage: copy);
+            }
+        });
     });
     public void ShareShot(SavedShot shot) => _ = ShareFileAsync(shot.Path);
     public void DeleteShot(SavedShot shot) { try { File.Delete(shot.Path); } catch { } }

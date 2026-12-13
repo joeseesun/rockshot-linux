@@ -29,7 +29,8 @@ internal sealed record OcrResnipResult(
     string? SourceAppName = null,
     bool IsQrCode = false,
     bool AutoCopied = false,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    SKBitmap? CapturedImage = null);
 
 internal sealed class OcrResultCard : Window
 {
@@ -38,13 +39,18 @@ internal sealed class OcrResultCard : Window
     private readonly OcrResultSession session = new();
     private readonly Action<string> copyText;
     private readonly Action<string, string> copyTable;
-    private readonly Action<string, PixelPoint, bool, string?> onTranslate;
-    private readonly Func<Action<SKRectI>, Task<OcrResnipResult?>>? resnipAsync;
+    private readonly Action<string, PixelPoint, bool, string?, SKBitmap?> onTranslate;
+    private readonly Func<Action<SKRectI, SKBitmap?>, Task<OcrResnipResult?>>? resnipAsync;
     private readonly Action? openSettings;
+    private readonly Func<bool> getShowsImagePane;
+    private readonly Action<bool> setShowsImagePane;
 
     private readonly Button pinPill;
     private readonly StackPanel pinPillContent;
     private readonly TextBlock pinLabel;
+    private readonly Button imagePaneToggleBtn;
+    private readonly ComparisonImagePane imagePane;
+    private readonly Grid mainGrid;
     private readonly Border recognizingPanel;
     private readonly Border errorPanel;
     private readonly TextBlock errorText;
@@ -68,6 +74,7 @@ internal sealed class OcrResultCard : Window
     private readonly List<DispatcherTimer> activeFlashTimers = [];
     private DispatcherTimer? copyFlashTimer;
     private SKRectI lastCaptureRegion;
+    private SKBitmap? capturedBitmap;
     private string? sourceAppName;
     private bool isPinned;
     private bool isResnipping;
@@ -81,15 +88,20 @@ internal sealed class OcrResultCard : Window
         SKRectI region,
         Action<string> copyText,
         Action<string, string> copyTable,
-        Action<string, PixelPoint, bool, string?> onTranslate,
-        Func<Action<SKRectI>, Task<OcrResnipResult?>>? resnipAsync = null,
+        Action<string, PixelPoint, bool, string?, SKBitmap?> onTranslate,
+        Func<Action<SKRectI, SKBitmap?>, Task<OcrResnipResult?>>? resnipAsync = null,
         Action? openSettings = null,
-        string? sourceAppName = null)
+        string? sourceAppName = null,
+        SKBitmap? capturedImage = null,
+        Func<bool>? getShowsImagePane = null,
+        Action<bool>? setShowsImagePane = null)
     {
         if (activeUnpinned is { isClosing: false, isPinned: false } prev && prev.session.ShouldDismissOnDeactivate(isPinned: false))
             prev.SafeClose();
 
-        var card = new OcrResultCard(region, copyText, copyTable, onTranslate, resnipAsync, openSettings, sourceAppName);
+        var card = new OcrResultCard(
+            region, copyText, copyTable, onTranslate, resnipAsync, openSettings,
+            sourceAppName, capturedImage, getShowsImagePane, setShowsImagePane);
         activeUnpinned = card;
         card.EnterRecognizingState();
         card.ShowNear(region);
@@ -100,10 +112,13 @@ internal sealed class OcrResultCard : Window
         SKRectI initialRegion,
         Action<string> copyText,
         Action<string, string> copyTable,
-        Action<string, PixelPoint, bool, string?> onTranslate,
-        Func<Action<SKRectI>, Task<OcrResnipResult?>>? resnipAsync,
+        Action<string, PixelPoint, bool, string?, SKBitmap?> onTranslate,
+        Func<Action<SKRectI, SKBitmap?>, Task<OcrResnipResult?>>? resnipAsync,
         Action? openSettings,
-        string? sourceAppName)
+        string? sourceAppName,
+        SKBitmap? capturedImage,
+        Func<bool>? getShowsImagePane,
+        Action<bool>? setShowsImagePane)
     {
         lastCaptureRegion = initialRegion;
         this.copyText = copyText;
@@ -112,6 +127,9 @@ internal sealed class OcrResultCard : Window
         this.resnipAsync = resnipAsync;
         this.openSettings = openSettings;
         this.sourceAppName = sourceAppName;
+        this.getShowsImagePane = getShowsImagePane ?? (() => true);
+        this.setShowsImagePane = setShowsImagePane ?? (_ => { });
+        capturedBitmap = capturedImage?.Copy();
 
         Title = "Rockshot";
         SystemDecorations = SystemDecorations.None;
@@ -119,7 +137,7 @@ internal sealed class OcrResultCard : Window
         ShowInTaskbar = false;
         CanResize = false;
         SizeToContent = SizeToContent.Height;
-        Width = 476;
+        Width = ComparisonWindowLayout.CompactWidth;
         Background = Brushes.Transparent;
         TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
         WindowStartupLocation = WindowStartupLocation.Manual;
@@ -150,6 +168,17 @@ internal sealed class OcrResultCard : Window
         ToolTip.SetTip(pinPill, UiKit.StyledTip("Ctrl+P"));
         pinPill.Click += (_, _) => TogglePin();
 
+        imagePaneToggleBtn = UiKit.IconButton(Icons.PanelLeft, L10n.T("ocr.toggleImagePaneHide"), ToggleImagePane, size: 28);
+        imagePaneToggleBtn.Cursor = new Cursor(StandardCursorType.Hand);
+
+        var topLeft = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { pinPill, imagePaneToggleBtn },
+        };
+
         var topRight = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -177,27 +206,13 @@ internal sealed class OcrResultCard : Window
         closeBtn.Cursor = new Cursor(StandardCursorType.Hand);
         topRight.Children.Add(closeBtn);
 
-        var topBar = new DockPanel
+        var topBar = new Border
         {
-            Background = Brushes.Transparent,
-            Margin = new Thickness(0, 0, 0, 8),
+            BorderBrush = Palette.BStroke,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(14, 10, 14, 10),
+            Child = BuildTopBarDock(topLeft, topRight),
         };
-        DockPanel.SetDock(pinPill, Dock.Left);
-        DockPanel.SetDock(topRight, Dock.Right);
-        topBar.Children.Add(pinPill);
-        topBar.Children.Add(topRight);
-
-        var dragZone = new Border
-        {
-            Background = Brushes.Transparent,
-            Cursor = new Cursor(StandardCursorType.SizeAll),
-        };
-        dragZone.PointerPressed += (_, e) =>
-        {
-            if (e.GetCurrentPoint(dragZone).Properties.IsLeftButtonPressed)
-                BeginMoveDrag(e);
-        };
-        topBar.Children.Add(dragZone);
 
         recognizingPanel = new Border
         {
@@ -257,9 +272,10 @@ internal sealed class OcrResultCard : Window
             Foreground = Palette.BText,
             CaretBrush = Palette.BText,
             FontSize = 13.5,
-            MinHeight = 112,
-            MaxHeight = 280,
+            MinHeight = 128,
             Padding = new Thickness(12, 10),
+            VerticalAlignment = VerticalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Top,
         };
         ScrollViewer.SetVerticalScrollBarVisibility(editorBox, ScrollBarVisibility.Auto);
         ScrollViewer.SetHorizontalScrollBarVisibility(editorBox, ScrollBarVisibility.Disabled);
@@ -426,10 +442,54 @@ internal sealed class OcrResultCard : Window
             Children = { translateButton, copyPrimaryButton },
         };
 
-        var footer = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
+        var footerDock = new DockPanel();
         DockPanel.SetDock(bottomButtons, Dock.Right);
-        footer.Children.Add(bottomButtons);
-        footer.Children.Add(footerHint);
+        footerDock.Children.Add(bottomButtons);
+        footerDock.Children.Add(footerHint);
+
+        var footerBar = new Border
+        {
+            BorderBrush = Palette.BStroke,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(14, 10, 14, 10),
+            Child = footerDock,
+        };
+
+        imagePane = new ComparisonImagePane();
+        if (capturedBitmap is not null)
+            imagePane.SetImage(capturedBitmap);
+
+        var rightPane = new Grid
+        {
+            RowDefinitions = new RowDefinitions("*,Auto,Auto"),
+        };
+        var stateHost = new Grid
+        {
+            Children = { recognizingPanel, errorPanel, editorCard },
+        };
+        Grid.SetRow(stateHost, 0);
+        Grid.SetRow(utilityBar, 1);
+        Grid.SetRow(entityBar, 2);
+        rightPane.Children.Add(stateHost);
+        rightPane.Children.Add(utilityBar);
+        rightPane.Children.Add(entityBar);
+
+        mainGrid = new Grid
+        {
+            Margin = new Thickness(14, 12, 14, 12),
+            ColumnDefinitions = new ColumnDefinitions("0,0,*"),
+        };
+        Grid.SetColumn(imagePane, 0);
+        Grid.SetColumn(rightPane, 2);
+        mainGrid.Children.Add(imagePane);
+        mainGrid.Children.Add(rightPane);
+
+        var rootDock = new DockPanel();
+        DockPanel.SetDock(topBar, Dock.Top);
+        DockPanel.SetDock(footerBar, Dock.Bottom);
+        rootDock.Children.Add(topBar);
+        rootDock.Children.Add(footerBar);
+        rootDock.Children.Add(mainGrid);
 
         Content = new Border
         {
@@ -437,14 +497,12 @@ internal sealed class OcrResultCard : Window
             BorderBrush = Palette.BStroke,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(14, 12),
-            Child = new StackPanel
-            {
-                Children = { topBar, recognizingPanel, errorPanel, editorCard, utilityBar, entityBar, footer },
-            },
+            ClipToBounds = true,
+            Child = rootDock,
         };
 
         UpdatePinVisual();
+        ApplyComparisonLayout();
 
         AddHandler(KeyDownEvent, OnCardKeyDown, RoutingStrategies.Tunnel);
         Deactivated += OnWindowDeactivated;
@@ -454,8 +512,81 @@ internal sealed class OcrResultCard : Window
             isClosing = true;
             StopCopyFlash();
             StopEntityFlashTimers();
+            imagePane.Dispose();
+            capturedBitmap?.Dispose();
+            capturedBitmap = null;
             if (ReferenceEquals(activeUnpinned, this)) activeUnpinned = null;
         };
+    }
+
+    private DockPanel BuildTopBarDock(Control left, Control right)
+    {
+        var topBar = new DockPanel { Background = Brushes.Transparent };
+        DockPanel.SetDock(left, Dock.Left);
+        DockPanel.SetDock(right, Dock.Right);
+        topBar.Children.Add(left);
+        topBar.Children.Add(right);
+
+        var dragZone = new Border
+        {
+            Background = Brushes.Transparent,
+            Cursor = new Cursor(StandardCursorType.SizeAll),
+        };
+        dragZone.PointerPressed += (_, e) =>
+        {
+            if (e.GetCurrentPoint(dragZone).Properties.IsLeftButtonPressed)
+                BeginMoveDrag(e);
+        };
+        topBar.Children.Add(dragZone);
+        return topBar;
+    }
+
+    private void ToggleImagePane()
+    {
+        if (capturedBitmap is null) return;
+        var next = !getShowsImagePane();
+        setShowsImagePane(next);
+        ApplyComparisonLayout();
+        ClampWithinWorkArea();
+    }
+
+    private void SetCapturedImage(SKBitmap? bitmap)
+    {
+        var prev = capturedBitmap;
+        capturedBitmap = bitmap?.Copy();
+        prev?.Dispose();
+        imagePane.SetImage(capturedBitmap);
+        ApplyComparisonLayout();
+    }
+
+    private void ApplyComparisonLayout()
+    {
+        var hasImage = capturedBitmap is not null;
+        imagePaneToggleBtn.IsVisible = hasImage;
+        var showDual = ComparisonWindowLayout.ShowsDualPane(hasImage, getShowsImagePane());
+
+        imagePaneToggleBtn.Background = showDual ? Palette.BSelectedBg : Brushes.Transparent;
+        imagePaneToggleBtn.BorderBrush = showDual ? Palette.BAccent : Palette.BStroke;
+        imagePaneToggleBtn.Content = Palette.Icon(Icons.PanelLeft, 14, showDual ? Palette.BAccent : Palette.BText);
+        ToolTip.SetTip(imagePaneToggleBtn, UiKit.StyledTip(L10n.T(showDual ? "ocr.toggleImagePaneHide" : "ocr.toggleImagePaneShow")));
+
+        imagePane.IsVisible = showDual;
+        if (showDual)
+        {
+            mainGrid.ColumnDefinitions = new ColumnDefinitions("1*,12,1.1*");
+            SizeToContent = SizeToContent.Manual;
+            Width = ComparisonWindowLayout.DualPaneWidth;
+            Height = ComparisonWindowLayout.DualPaneHeight;
+            editorBox.MaxHeight = double.PositiveInfinity;
+        }
+        else
+        {
+            mainGrid.ColumnDefinitions = new ColumnDefinitions("0,0,*");
+            Width = ComparisonWindowLayout.CompactWidth;
+            Height = double.NaN;
+            SizeToContent = SizeToContent.Height;
+            editorBox.MaxHeight = 280;
+        }
     }
 
     public void EnterRecognizingState()
@@ -879,8 +1010,9 @@ internal sealed class OcrResultCard : Window
         var pos = Position;
         var pinned = isPinned;
         var appName = sourceAppName;
+        var handoffImage = capturedBitmap?.Copy();
         SafeClose();
-        onTranslate(effective, pos, pinned, appName);
+        onTranslate(effective, pos, pinned, appName, handoffImage);
     }
 
     private async Task ResnipFlowAsync()
@@ -890,9 +1022,10 @@ internal sealed class OcrResultCard : Window
         try
         {
             Hide();
-            var result = await resnipAsync(region =>
+            var result = await resnipAsync((region, image) =>
             {
                 if (isClosing) return;
+                SetCapturedImage(image);
                 EnterRecognizingState();
                 if (isPinned)
                 {
@@ -912,6 +1045,8 @@ internal sealed class OcrResultCard : Window
                 Activate();
                 return;
             }
+            if (result.CapturedImage is not null)
+                SetCapturedImage(result.CapturedImage);
             if (!string.IsNullOrWhiteSpace(result.ErrorMessage))
             {
                 FailRecognition(result.ErrorMessage);

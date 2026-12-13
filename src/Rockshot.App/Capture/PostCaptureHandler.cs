@@ -91,7 +91,7 @@ internal sealed class PostCaptureHandler
 
         if (shot.PinImmediately)
             PinRequested?.Invoke(saved);
-        else if (after.OpenAnnotate)
+        else if (shot.AnnotateImmediately || after.OpenAnnotate)
             AnnotateRequested?.Invoke(saved);
         else if (after.QuickAccess && cfg.QuickAccess.Enabled)
             QuickAccessRequested?.Invoke(saved);

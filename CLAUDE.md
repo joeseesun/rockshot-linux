@@ -14,7 +14,7 @@ packaging/ - .desktop、build-deb.sh、build-appimage.sh、install.sh
 
 <config>
 Rockshot.slnx - 解决方案（Core / Linux / App / Core.Tests）
-Directory.Build.props - 统一版本号 0.6.2、LangVersion、Nullable
+Directory.Build.props - 统一版本号 0.6.9、LangVersion、Nullable
 assets/fonts/ - 随包开源中文字体（霞鹜文楷 > 思源宋体 > 思源黑体 > 得意黑 > JetBrains Mono > Caveat）
 </config>
 

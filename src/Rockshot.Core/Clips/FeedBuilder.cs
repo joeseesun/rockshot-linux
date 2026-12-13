@@ -22,14 +22,18 @@ public static class FeedBuilder
         IEnumerable<CaptureRecord> captures,
         IReadOnlySet<Guid> favoriteCaptures,
         IReadOnlyDictionary<Guid, string> captureTexts,
-        bool includeCaptures)
+        bool includeCaptures,
+        IReadOnlyDictionary<Guid, IReadOnlyList<string>>? captureTags = null)
     {
         var items = new List<FeedItem>();
         items.AddRange(clips.Select(c => new ClipFeedItem(c)));
         if (includeCaptures)
         {
             items.AddRange(captures.Select(c => new CaptureFeedItem(
-                c, captureTexts.TryGetValue(c.Id, out var t) ? t : null, favoriteCaptures.Contains(c.Id))));
+                c,
+                captureTexts.TryGetValue(c.Id, out var t) ? t : null,
+                favoriteCaptures.Contains(c.Id),
+                captureTags is not null && captureTags.TryGetValue(c.Id, out var tags) ? tags : null)));
         }
         items.Sort((a, b) => b.Date.CompareTo(a.Date));
         return items;
@@ -42,7 +46,7 @@ public static class FeedBuilder
         var query = ClipSmartQuery.Parse(filter.Search);
         return items.Where(i =>
                 memberships(i).Contains(filter.Category)
-                && (filter.Tag is null || i.Tags.Contains(filter.Tag))
+                && (filter.Tag is null || i.Tags.Contains(filter.Tag, StringComparer.OrdinalIgnoreCase))
                 && (filter.SourceAppId is null || string.Equals(i.SourceAppId, filter.SourceAppId, StringComparison.OrdinalIgnoreCase))
                 && query.Matches(i, memberships(i), now))
             .ToList();

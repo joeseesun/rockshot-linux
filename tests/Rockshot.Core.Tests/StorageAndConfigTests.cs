@@ -79,6 +79,64 @@ public class StorageTests
     }
 
     [Fact]
+    public void CaptureTagsPersistMigrateFromV1AndCascadeDelete()
+    {
+        using var dir = new TempDir();
+        var dbPath = System.IO.Path.Combine(dir.Path, "v1.sqlite");
+
+        // Seed a legacy schema v1 database without captureTag table
+        using (var conn = new Microsoft.Data.Sqlite.SqliteConnection(
+            new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString()))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE clipRecord (
+                  id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, plainText TEXT, ocrText TEXT,
+                  contentHash TEXT NOT NULL, sourceAppId TEXT, sourceAppName TEXT,
+                  createdAt INTEGER NOT NULL, lastUsedAt INTEGER NOT NULL, useCount INTEGER NOT NULL DEFAULT 0,
+                  isFavorite INTEGER NOT NULL DEFAULT 0, tagsStorage TEXT NOT NULL DEFAULT '',
+                  byteSize INTEGER NOT NULL DEFAULT 0, imageWidth INTEGER, imageHeight INTEGER, filePaths TEXT);
+                CREATE TABLE captureHistory (
+                  id TEXT PRIMARY KEY, filePath TEXT NOT NULL, captureType TEXT NOT NULL, capturedAt INTEGER NOT NULL,
+                  width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, byteSize INTEGER NOT NULL DEFAULT 0,
+                  isTemporary INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE captureFavorite (captureID TEXT PRIMARY KEY);
+                CREATE TABLE captureText (captureID TEXT PRIMARY KEY, text TEXT NOT NULL);
+                PRAGMA user_version = 1;
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        using var store = new LibraryStore(dbPath);
+        var cap1 = new CaptureRecord { FilePath = "/tmp/shot1.png", CapturedAt = DateTimeOffset.UtcNow.AddDays(-40) };
+        var cap2 = new CaptureRecord { FilePath = "/tmp/shot2.png", CapturedAt = DateTimeOffset.UtcNow };
+        store.AddCapture(cap1);
+        store.AddCapture(cap2);
+
+        store.SetCaptureTags(cap1.Id, ["#Design", "UI Review", "design"]);
+        store.SetCaptureTags(cap2.Id, ["Bug", "Linux"]);
+
+        Assert.Equal(["design", "ui-review"], store.CaptureTags(cap1.Id));
+        Assert.Equal(["bug", "linux"], store.CaptureTags()[cap2.Id]);
+
+        // Clearing tags removes the captureTag entry
+        store.SetCaptureTags(cap2.Id, []);
+        Assert.Empty(store.CaptureTags(cap2.Id));
+        Assert.False(store.CaptureTags().ContainsKey(cap2.Id));
+
+        // Re-tag cap2 and verify DeleteCaptures cascades captureTag
+        store.SetCaptureTags(cap2.Id, ["release"]);
+        store.DeleteCaptures([cap2.Id]);
+        Assert.Empty(store.CaptureTags(cap2.Id));
+
+        // PruneCaptures also cleans up captureTag for expired captures
+        var pruned = store.PruneCaptures(maxCount: 10, retentionDays: 30, DateTimeOffset.UtcNow);
+        Assert.Single(pruned);
+        Assert.Empty(store.CaptureTags(cap1.Id));
+    }
+
+    [Fact]
     public void PayloadRoundTripAndOrphans()
     {
         using var dir = new TempDir();
@@ -132,6 +190,7 @@ public class ConfigTests
         Assert.Equal("Ctrl+Shift+4", c.Shortcuts[ShortcutAction.Area]);
         Assert.Equal("Ctrl+Shift+1", c.Shortcuts[ShortcutAction.Translate]);
         Assert.True(c.Capture.ShowShortcutTips);
+        Assert.True(c.Capture.ComparisonWindowShowsImagePane);
         Assert.Equal(OcrAfterAction.Copy, c.Ocr.AfterAction);
         Assert.False(c.Ocr.WindowAutoCopy);
         Assert.Equal("free:google", c.Translate.SelectedEngine);
@@ -366,5 +425,33 @@ public class ConfigTests
         Assert.Null(badBool);
         Assert.Single(badBoolIssues);
         Assert.Equal("capture.ocr.window_auto_copy", badBoolIssues[0].Key);
+    }
+
+    [Fact]
+    public void ComparisonWindowShowsImagePaneRoundTripsAndValidates()
+    {
+        using var dir = new TempDir();
+        var cfgPath = System.IO.Path.Combine(dir.Path, "config.toml");
+        var store = new ConfigStore(cfgPath);
+        var cfg = store.Load(out var issues);
+        Assert.Empty(issues);
+        Assert.True(cfg.Capture.ComparisonWindowShowsImagePane);
+
+        cfg.Capture.ComparisonWindowShowsImagePane = false;
+        store.Save(cfg);
+        var text = File.ReadAllText(cfgPath);
+        Assert.Contains("comparison_window_shows_image_pane = false", text);
+
+        var reloaded = new ConfigStore(cfgPath).Load(out var reloadIssues);
+        Assert.Empty(reloadIssues);
+        Assert.False(reloaded.Capture.ComparisonWindowShowsImagePane);
+
+        var (bad, _, badIssues) = ConfigStore.Parse("""
+            [capture.screenshot]
+            comparison_window_shows_image_pane = "yes"
+            """);
+        Assert.Null(bad);
+        Assert.Single(badIssues);
+        Assert.Equal("capture.screenshot.comparison_window_shows_image_pane", badIssues[0].Key);
     }
 }

@@ -95,6 +95,7 @@ public sealed class RockshotConfig
         public int DelayedCaptureSeconds { get; set; } = 3;
         public bool ShowMagnifier { get; set; } = true;
         public bool ShowShortcutTips { get; set; } = true;
+        public bool ComparisonWindowShowsImagePane { get; set; } = true;
     }
 
     /// <summary>[capture.ocr] 段：文字识别后的默认交付行为（静默复制或可编辑结果窗）。</summary>

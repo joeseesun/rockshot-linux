@@ -390,4 +390,40 @@ public class TranslationTests
     [InlineData("free:bilibili", TranslationEngine.FreeBilibili)]
     [InlineData("endpoint", TranslationEngine.Endpoint)]
     public void MapsEngines(string persisted, TranslationEngine expected) => Assert.Equal(expected, TranslationText.ParseEngine(persisted));
+
+    [Fact]
+    public void HardensCustomApiPromptsStripsWrapperTagsAndDetectsPromptLeaks()
+    {
+        var sys = TranslationText.SystemInstructions("zh-CN", sourceAppName: "firefox", sourceCode: "en");
+        Assert.Contains("<text>...</text>", sys);
+        Assert.Contains("Output ONLY the translation", sys);
+
+        var wrapped = TranslationText.WrapSourceText("Hello world");
+        Assert.Equal("<text>\nHello world\n</text>", wrapped);
+
+        var openAiSpec = TranslationProviderCatalog.BuildChatEndpointRequest(
+            "https://custom-proxy.example/v1", "my-model", sys, wrapped, "sk-test", "sess-1");
+        Assert.Contains("\"role\":\"system\"", openAiSpec.BodyJson);
+        Assert.Contains("\"role\":\"user\"", openAiSpec.BodyJson);
+
+        var anthropicSpec = TranslationProviderCatalog.BuildChatEndpointRequest(
+            "https://api.anthropic.com/v1", "claude-3-5-haiku-latest", sys, wrapped, "sk-ant", "sess-1");
+        Assert.Contains("\"system\":", anthropicSpec.BodyJson);
+        Assert.Contains("\"role\":\"user\"", anthropicSpec.BodyJson);
+
+        Assert.Equal("你好世界", TranslationText.StripWrapperTags("<text>\n你好世界\n</text>"));
+        Assert.Equal("你好世界", TranslationText.StripWrapperTags("  <TEXT>你好世界</TEXT>  "));
+        Assert.Equal("Plain output", TranslationText.StripWrapperTags("Plain output"));
+        Assert.Equal("Partial", TranslationText.StripWrapperTags("<text>Partial"));
+        Assert.Equal("Partial", TranslationText.StripWrapperTags("Partial</text>"));
+
+        Assert.True(TranslationText.IsPromptLeak("将<text>标签之间的文本译为简体中文，仅输出译文，不要解释。", "Hello world"));
+        Assert.True(TranslationText.IsPromptLeak("Output only the translation, with no explanation.", "Hello world"));
+        Assert.True(TranslationText.IsPromptLeak("Result: <text>你好</text>", "Hello world"));
+        Assert.False(TranslationText.IsPromptLeak("你好世界", "Hello world"));
+        Assert.False(TranslationText.IsPromptLeak("Use <text> tag in HTML", "Use <text> tag in HTML"));
+
+        var minimal = TranslationText.MinimalDirectPrompt("Hello world", "zh-CN");
+        Assert.Equal("Translate into Simplified Chinese (zh-CN):\n\nHello world", minimal);
+    }
 }

@@ -230,4 +230,14 @@ public sealed class LinuxClipboardBackend
             return ProcessRunner.RunAsync("ydotool", ["mousemove", "-w", "--", "0", (-clicks).ToString()], 1500).GetAwaiter().GetResult().ExitCode == 0;
         return false;
     }
+
+    /// <summary>将指针定位到选区安全内点后再注入滚轮事件，避免落在滚动条或悬浮 HUD 上失效。</summary>
+    public bool SendScrollWheelDownAt(int x, int y, int clicks = 3)
+    {
+        if (!caps.IsWayland && ProcessRunner.Has("xdotool"))
+            return ProcessRunner.RunAsync("xdotool", ["mousemove", "--sync", x.ToString(), y.ToString(), "click", "--repeat", clicks.ToString(), "5"], 1500).GetAwaiter().GetResult().ExitCode == 0;
+        if (ProcessRunner.Has("ydotool"))
+            return ProcessRunner.RunAsync("ydotool", ["mousemove", "-w", "--", "0", (-clicks).ToString()], 1500).GetAwaiter().GetResult().ExitCode == 0;
+        return false;
+    }
 }
