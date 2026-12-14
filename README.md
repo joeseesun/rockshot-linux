@@ -18,20 +18,20 @@
 
 ---
 
-## Download (v0.6.9)
+## Download (v0.6.10)
 
 | Package | Arch | Size | Download |
 | :--- | :--- | :--- | :--- |
-| Debian / Ubuntu `.deb` | `x86_64` (`amd64`) | ~55 MB | [rockshot_0.6.9_amd64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.9/rockshot_0.6.9_amd64.deb) |
-| Debian / Ubuntu `.deb` | `arm64` (`aarch64`) | ~53 MB | [rockshot_0.6.9_arm64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.9/rockshot_0.6.9_arm64.deb) |
-| Portable `.tar.gz` | `x86_64` | ~69 MB | [rockshot-0.6.9-linux-x64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.9/rockshot-0.6.9-linux-x64.tar.gz) |
-| Portable `.tar.gz` | `arm64` | ~67 MB | [rockshot-0.6.9-linux-arm64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.9/rockshot-0.6.9-linux-arm64.tar.gz) |
-| Checksums | — | — | [SHA256SUMS.txt](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.9/SHA256SUMS.txt) |
+| Debian / Ubuntu `.deb` | `x86_64` (`amd64`) | ~55 MB | [rockshot_0.6.10_amd64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.10/rockshot_0.6.10_amd64.deb) |
+| Debian / Ubuntu `.deb` | `arm64` (`aarch64`) | ~53 MB | [rockshot_0.6.10_arm64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.10/rockshot_0.6.10_arm64.deb) |
+| Portable `.tar.gz` | `x86_64` | ~69 MB | [rockshot-0.6.10-linux-x64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.10/rockshot-0.6.10-linux-x64.tar.gz) |
+| Portable `.tar.gz` | `arm64` | ~67 MB | [rockshot-0.6.10-linux-arm64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.10/rockshot-0.6.10-linux-arm64.tar.gz) |
+| Checksums | — | — | [SHA256SUMS.txt](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.10/SHA256SUMS.txt) |
 
 ### Quick Install (Ubuntu / Debian)
 ```bash
-curl -LO https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.9/rockshot_0.6.9_amd64.deb
-sudo apt install ./rockshot_0.6.9_amd64.deb
+curl -LO https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.10/rockshot_0.6.10_amd64.deb
+sudo apt install ./rockshot_0.6.10_amd64.deb
 ```
 
 Optional runtime tools for full X11/Wayland capture, offline OCR, and screen recording:
@@ -45,7 +45,9 @@ sudo apt install wl-clipboard grim wf-recorder tesseract-ocr tesseract-ocr-chi-s
 
 ---
 
-## Highlights (v0.6.9)
+## Highlights (v0.6.10)
+- **Backdrop Studio 2.0**: Upgraded screenshot beautification with 4 backdrop sources (Gradient, 8 procedural Studio Patterns, custom Wallpaper with Fill/Fit/Tile + blur + dim, Solid presets), 5 natural Lighting overlays (Window, Foliage, Blinds, Beam, Prism), 8 social/desktop Aspect Ratios (`Auto`, `16:9`, `4:3`, `1:1`, `3:4`, `9:16`, `1.91:1`, `2.35:1`), concentric edge-aware Inset, Window titlebar chrome, and Ambient tinted shadows.
+- **Self-Capture Toggle (`include_rockshot`)**: Settings toggle and `capture.screenshot.include_rockshot` TOML key to include Rockshot's own UI windows in captures when documenting Rockshot itself.
 - **Unified Collapsible Dual-Pane OCR & Translation Comparison Window**: Shared persisted left screenshot preview toggle (`comparison_window_shows_image_pane`) with zoomable original capture preview beside the editable OCR transcript (`Ctrl+Shift+2`) or Bob-style multi-service translation card (`Ctrl+Shift+1`). Clicking Translate (`Ctrl+T`) in OCR hands off both text and screenshot image in-place; collapsing returns smoothly to compact width while text-only translation stays compact.
 - **Custom API Translation Prompt-Leak Hardening (#9)**: Structured `system` + `<text>...</text>` delimiter separation for OpenAI-compatible & Anthropic endpoints, wrapper-tag stripping, and automatic prompt-leak detection with minimal direct-prompt recovery retry.
 - **Capture & Scrolling Capture HUD**: Fullscreen, frozen-screen area selection (bottom-center frosted mode pill `Region / Window A / Refreeze F`, `A` or pre-drag `Space` to toggle Region ⇄ Window mode, `F` to re-freeze in place, dual-contrast crosshair + 8× pixel magnifier), active window snap, delayed capture, and auto-starting Scrolling Capture with a high-contrast dark capsule HUD (`[Auto Scroll] | [Cancel] [Finish & Annotate] [Done]`), live pixel height readout, and safe interior scroll targeting.

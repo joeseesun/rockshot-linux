@@ -344,9 +344,9 @@ internal sealed class AnnotateWindow : Window
             },
         });
 
-        // 背景美化
-        rightInspector.Children.Add(SectionTitle("Background Beautify"));
-        var bgToggle = new CheckBox { Content = "Enable gradient backdrop", IsChecked = doc.Background.Enabled };
+        // 背景美化 2.0 (Backdrop Studio)
+        rightInspector.Children.Add(SectionTitle(L10n.T("annotate.bg.source")));
+        var bgToggle = new CheckBox { Content = L10n.T("annotate.background"), IsChecked = doc.Background.Enabled };
         bgToggle.IsCheckedChanged += (_, _) =>
         {
             doc.Commit(() => doc.Background = doc.Background with { Enabled = bgToggle.IsChecked == true });
@@ -354,23 +354,14 @@ internal sealed class AnnotateWindow : Window
         };
         rightInspector.Children.Add(bgToggle);
 
-        var chromeToggle = new CheckBox { Content = "Window titlebar chrome", IsChecked = doc.Background.WindowChrome };
-        chromeToggle.IsCheckedChanged += (_, _) =>
+        var sourceRow = new WrapPanel();
+        void AddSourceChip(BackdropSourceKind kind, string labelKey)
         {
-            doc.Commit(() => doc.Background = doc.Background with { WindowChrome = chromeToggle.IsChecked == true });
-            RefreshCanvas();
-        };
-        rightInspector.Children.Add(chromeToggle);
-
-        var gradRow = new WrapPanel();
-        for (var i = 0; i < AnnotateRenderer.Gradients.Length; i++)
-        {
-            var idx = i;
-            var g = AnnotateRenderer.Gradients[i];
+            var on = doc.Background.Enabled && doc.Background.SourceKind == kind;
             var b = new Button
             {
-                Content = new TextBlock { Text = g.Name, FontSize = 10.5, Foreground = Palette.BText },
-                Background = doc.Background.GradientIndex == idx ? Palette.BSelectedBg : Palette.BCardBg,
+                Content = new TextBlock { Text = L10n.T(labelKey), FontSize = 11, Foreground = on ? Palette.BOnAccent : Palette.BText },
+                Background = on ? Palette.BAccent : Palette.BCardBg,
                 BorderBrush = Palette.BStroke,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(6),
@@ -379,13 +370,299 @@ internal sealed class AnnotateWindow : Window
             };
             b.Click += (_, _) =>
             {
-                doc.Commit(() => doc.Background = doc.Background with { Enabled = true, GradientIndex = idx });
+                doc.Commit(() => doc.Background = doc.Background with { Enabled = true, SourceKind = kind });
                 RebuildInspector();
                 RefreshCanvas();
             };
-            gradRow.Children.Add(b);
+            sourceRow.Children.Add(b);
         }
-        rightInspector.Children.Add(gradRow);
+        AddSourceChip(BackdropSourceKind.Gradient, "annotate.bg.source.gradient");
+        AddSourceChip(BackdropSourceKind.Pattern, "annotate.bg.source.pattern");
+        AddSourceChip(BackdropSourceKind.Wallpaper, "annotate.bg.source.wallpaper");
+        AddSourceChip(BackdropSourceKind.Solid, "annotate.bg.source.solid");
+        rightInspector.Children.Add(sourceRow);
+
+        if (doc.Background.SourceKind is BackdropSourceKind.Gradient or BackdropSourceKind.Pattern)
+        {
+            var gradRow = new WrapPanel();
+            for (var i = 0; i < AnnotateRenderer.Gradients.Length; i++)
+            {
+                var idx = i;
+                var g = AnnotateRenderer.Gradients[i];
+                var b = new Button
+                {
+                    Content = new TextBlock { Text = g.Name, FontSize = 10.5, Foreground = Palette.BText },
+                    Background = doc.Background.GradientIndex == idx ? Palette.BSelectedBg : Palette.BCardBg,
+                    BorderBrush = Palette.BStroke,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(7, 3),
+                    Margin = new Thickness(0, 0, 4, 4),
+                };
+                b.Click += (_, _) =>
+                {
+                    doc.Commit(() => doc.Background = doc.Background with { Enabled = true, GradientIndex = idx });
+                    RebuildInspector();
+                    RefreshCanvas();
+                };
+                gradRow.Children.Add(b);
+            }
+            rightInspector.Children.Add(gradRow);
+        }
+
+        if (doc.Background.SourceKind == BackdropSourceKind.Pattern)
+        {
+            rightInspector.Children.Add(SectionTitle(L10n.T("annotate.bg.pattern")));
+            var patRow = new WrapPanel();
+            (BackdropPatternKind Kind, string Key)[] patterns =
+            [
+                (BackdropPatternKind.Dots, "annotate.bg.pattern.dots"),
+                (BackdropPatternKind.Grid, "annotate.bg.pattern.grid"),
+                (BackdropPatternKind.Diagonal, "annotate.bg.pattern.diagonal"),
+                (BackdropPatternKind.Crosshatch, "annotate.bg.pattern.crosshatch"),
+                (BackdropPatternKind.Ripples, "annotate.bg.pattern.ripples"),
+                (BackdropPatternKind.Topo, "annotate.bg.pattern.topo"),
+                (BackdropPatternKind.Paper, "annotate.bg.pattern.paper"),
+                (BackdropPatternKind.Fluted, "annotate.bg.pattern.fluted"),
+            ];
+            foreach (var (pat, key) in patterns)
+            {
+                var on = doc.Background.Pattern == pat;
+                var b = new Button
+                {
+                    Content = new TextBlock { Text = L10n.T(key), FontSize = 10.5, Foreground = on ? Palette.BOnAccent : Palette.BText },
+                    Background = on ? Palette.BAccent : Palette.BCardBg,
+                    BorderBrush = Palette.BStroke,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(7, 3),
+                    Margin = new Thickness(0, 0, 4, 4),
+                };
+                b.Click += (_, _) =>
+                {
+                    doc.Commit(() => doc.Background = doc.Background with { Enabled = true, SourceKind = BackdropSourceKind.Pattern, Pattern = pat });
+                    RebuildInspector();
+                    RefreshCanvas();
+                };
+                patRow.Children.Add(b);
+            }
+            rightInspector.Children.Add(patRow);
+        }
+        else if (doc.Background.SourceKind == BackdropSourceKind.Solid)
+        {
+            var solidRow = new WrapPanel();
+            foreach (var hex in AnnotateRenderer.SolidPresets)
+            {
+                var h = hex;
+                BackdropStudioMath.TryParseHexColor(h, out var sr, out var sg, out var sb);
+                var selected = string.Equals(doc.Background.SolidHex, h, StringComparison.OrdinalIgnoreCase);
+                var sw = new Button
+                {
+                    Width = 24,
+                    Height = 24,
+                    Margin = new Thickness(0, 0, 6, 6),
+                    CornerRadius = new CornerRadius(99),
+                    Background = new SolidColorBrush(Color.FromRgb(sr, sg, sb)),
+                    BorderBrush = selected ? Palette.BAccent : Palette.BStroke,
+                    BorderThickness = new Thickness(selected ? 2.5 : 1),
+                };
+                sw.Click += (_, _) =>
+                {
+                    doc.Commit(() => doc.Background = doc.Background with { Enabled = true, SourceKind = BackdropSourceKind.Solid, SolidHex = h });
+                    RebuildInspector();
+                    RefreshCanvas();
+                };
+                solidRow.Children.Add(sw);
+            }
+            rightInspector.Children.Add(solidRow);
+        }
+        else if (doc.Background.SourceKind == BackdropSourceKind.Wallpaper)
+        {
+            var pickBtn = MarginBtn(L10n.T("annotate.bg.wallpaperPick"), () => _ = PickWallpaperAsync());
+            rightInspector.Children.Add(pickBtn);
+
+            rightInspector.Children.Add(SectionTitle(L10n.T("annotate.bg.wallpaperFit")));
+            var fitRow = new WrapPanel();
+            (WallpaperFitMode Fit, string Key)[] fits =
+            [
+                (WallpaperFitMode.Fill, "annotate.bg.wallpaperFit.fill"),
+                (WallpaperFitMode.Fit, "annotate.bg.wallpaperFit.fit"),
+                (WallpaperFitMode.Tile, "annotate.bg.wallpaperFit.tile"),
+            ];
+            foreach (var (fit, key) in fits)
+            {
+                var on = doc.Background.WallpaperFit == fit;
+                var b = new Button
+                {
+                    Content = new TextBlock { Text = L10n.T(key), FontSize = 10.5, Foreground = on ? Palette.BOnAccent : Palette.BText },
+                    Background = on ? Palette.BAccent : Palette.BCardBg,
+                    BorderBrush = Palette.BStroke,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(7, 3),
+                    Margin = new Thickness(0, 0, 4, 4),
+                };
+                b.Click += (_, _) =>
+                {
+                    doc.Commit(() => doc.Background = doc.Background with { Enabled = true, SourceKind = BackdropSourceKind.Wallpaper, WallpaperFit = fit });
+                    RebuildInspector();
+                    RefreshCanvas();
+                };
+                fitRow.Children.Add(b);
+            }
+            rightInspector.Children.Add(fitRow);
+
+            rightInspector.Children.Add(SectionTitle(L10n.T("annotate.bg.wallpaperBlur")));
+            var blurSlider = new Slider { Minimum = 0, Maximum = 32, Value = doc.Background.WallpaperBlur };
+            blurSlider.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == Slider.ValueProperty)
+                {
+                    doc.Background = doc.Background with { Enabled = true, WallpaperBlur = (float)blurSlider.Value };
+                    doc.Dirty = true;
+                    RefreshCanvas();
+                }
+            };
+            rightInspector.Children.Add(blurSlider);
+
+            rightInspector.Children.Add(SectionTitle(L10n.T("annotate.bg.wallpaperDim")));
+            var dimSlider = new Slider { Minimum = 0, Maximum = 0.75, Value = doc.Background.WallpaperDim };
+            dimSlider.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == Slider.ValueProperty)
+                {
+                    doc.Background = doc.Background with { Enabled = true, WallpaperDim = (float)dimSlider.Value };
+                    doc.Dirty = true;
+                    RefreshCanvas();
+                }
+            };
+            rightInspector.Children.Add(dimSlider);
+        }
+
+        rightInspector.Children.Add(SectionTitle(L10n.T("annotate.bg.lighting")));
+        var lightRow = new WrapPanel();
+        (BackdropLightingKind Kind, string Key)[] lights =
+        [
+            (BackdropLightingKind.None, "annotate.bg.lighting.none"),
+            (BackdropLightingKind.WindowFrame, "annotate.bg.lighting.windowFrame"),
+            (BackdropLightingKind.Foliage, "annotate.bg.lighting.foliage"),
+            (BackdropLightingKind.Blinds, "annotate.bg.lighting.blinds"),
+            (BackdropLightingKind.StudioBeam, "annotate.bg.lighting.studioBeam"),
+            (BackdropLightingKind.Prism, "annotate.bg.lighting.prism"),
+        ];
+        foreach (var (lk, key) in lights)
+        {
+            var on = doc.Background.Lighting == lk;
+            var b = new Button
+            {
+                Content = new TextBlock { Text = L10n.T(key), FontSize = 10.5, Foreground = on ? Palette.BOnAccent : Palette.BText },
+                Background = on ? Palette.BAccent : Palette.BCardBg,
+                BorderBrush = Palette.BStroke,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(7, 3),
+                Margin = new Thickness(0, 0, 4, 4),
+            };
+            b.Click += (_, _) =>
+            {
+                doc.Commit(() => doc.Background = doc.Background with { Enabled = true, Lighting = lk });
+                RebuildInspector();
+                RefreshCanvas();
+            };
+            lightRow.Children.Add(b);
+        }
+        rightInspector.Children.Add(lightRow);
+
+        rightInspector.Children.Add(SectionTitle(L10n.T("annotate.bg.aspectRatio")));
+        var ratioRow = new WrapPanel();
+        (BackdropAspectRatio Ratio, string Label)[] ratios =
+        [
+            (BackdropAspectRatio.Auto, L10n.T("annotate.bg.aspectRatio.auto")),
+            (BackdropAspectRatio.Wide16x9, "16:9"),
+            (BackdropAspectRatio.Classic4x3, "4:3"),
+            (BackdropAspectRatio.Square1x1, "1:1"),
+            (BackdropAspectRatio.Portrait3x4, "3:4"),
+            (BackdropAspectRatio.Story9x16, "9:16"),
+            (BackdropAspectRatio.Social191x1, "1.91:1"),
+            (BackdropAspectRatio.WeChat235x1, "2.35:1"),
+        ];
+        foreach (var (ar, label) in ratios)
+        {
+            var on = doc.Background.AspectRatio == ar;
+            var b = new Button
+            {
+                Content = new TextBlock { Text = label, FontSize = 10.5, Foreground = on ? Palette.BOnAccent : Palette.BText },
+                Background = on ? Palette.BAccent : Palette.BCardBg,
+                BorderBrush = Palette.BStroke,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(7, 3),
+                Margin = new Thickness(0, 0, 4, 4),
+            };
+            b.Click += (_, _) =>
+            {
+                doc.Commit(() => doc.Background = doc.Background with { Enabled = true, AspectRatio = ar });
+                RebuildInspector();
+                RefreshCanvas();
+            };
+            ratioRow.Children.Add(b);
+        }
+        rightInspector.Children.Add(ratioRow);
+
+        rightInspector.Children.Add(SectionTitle(L10n.T("annotate.padding")));
+        var padSlider = new Slider { Minimum = 0, Maximum = 160, Value = doc.Background.Padding };
+        padSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Slider.ValueProperty)
+            {
+                doc.Background = doc.Background with { Padding = (int)Math.Round(padSlider.Value) };
+                doc.Dirty = true;
+                RefreshCanvas();
+            }
+        };
+        rightInspector.Children.Add(padSlider);
+
+        rightInspector.Children.Add(SectionTitle(L10n.T("annotate.bg.inset")));
+        var insetSlider = new Slider { Minimum = 0, Maximum = 64, Value = doc.Background.Inset };
+        insetSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Slider.ValueProperty)
+            {
+                doc.Background = doc.Background with { Inset = (int)Math.Round(insetSlider.Value) };
+                doc.Dirty = true;
+                RefreshCanvas();
+            }
+        };
+        rightInspector.Children.Add(insetSlider);
+
+        rightInspector.Children.Add(SectionTitle(L10n.T("annotate.bg.cornerRadius")));
+        var radiusSlider = new Slider { Minimum = 0, Maximum = 40, Value = doc.Background.CornerRadius };
+        radiusSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Slider.ValueProperty)
+            {
+                doc.Background = doc.Background with { CornerRadius = (int)Math.Round(radiusSlider.Value) };
+                doc.Dirty = true;
+                RefreshCanvas();
+            }
+        };
+        rightInspector.Children.Add(radiusSlider);
+
+        var chromeToggle = new CheckBox { Content = L10n.T("annotate.bg.windowChrome"), IsChecked = doc.Background.WindowChrome };
+        chromeToggle.IsCheckedChanged += (_, _) =>
+        {
+            doc.Commit(() => doc.Background = doc.Background with { WindowChrome = chromeToggle.IsChecked == true });
+            RefreshCanvas();
+        };
+        rightInspector.Children.Add(chromeToggle);
+
+        var ambientToggle = new CheckBox { Content = L10n.T("annotate.bg.ambientShadow"), IsChecked = doc.Background.AmbientShadow };
+        ambientToggle.IsCheckedChanged += (_, _) =>
+        {
+            doc.Commit(() => doc.Background = doc.Background with { AmbientShadow = ambientToggle.IsChecked == true });
+            RefreshCanvas();
+        };
+        rightInspector.Children.Add(ambientToggle);
 
         // 图像调整滤镜
         rightInspector.Children.Add(SectionTitle("Image Adjust"));
@@ -417,14 +694,37 @@ internal sealed class AnnotateWindow : Window
         statusLabel.Text = $"Tool: {activeTool} · {rendered.Width}×{rendered.Height} · {doc.Items.Count} items";
     }
 
+    private async Task PickWallpaperAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            AllowMultiple = false,
+            FileTypeFilter = [FilePickerFileTypes.ImageAll],
+        });
+        var path = files.FirstOrDefault()?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path)) return;
+        doc.Commit(() => doc.Background = doc.Background with
+        {
+            Enabled = true,
+            SourceKind = BackdropSourceKind.Wallpaper,
+            WallpaperPath = path,
+        });
+        RebuildInspector();
+        RefreshCanvas();
+    }
+
     private SKPoint ToImagePoint(PointerEventArgs e)
     {
         var pos = e.GetPosition(previewImage);
         var w = Math.Max(1.0, previewImage.Bounds.Width);
         var h = Math.Max(1.0, previewImage.Bounds.Height);
+        var layout = doc.ComputeBackdropLayout();
+        var area = doc.ImageBounds;
+        var canvasX = pos.X * layout.CanvasWidth / w;
+        var canvasY = pos.Y * layout.CanvasHeight / h;
         return new SKPoint(
-            (float)(pos.X * doc.BaseImage.Width / w),
-            (float)(pos.Y * doc.BaseImage.Height / h));
+            (float)(canvasX - layout.ImageRect.X + area.Left),
+            (float)(canvasY - layout.ImageRect.Y + area.Top));
     }
 
     private AnnotationItem? FindAnnotationAt(SKPoint pt)

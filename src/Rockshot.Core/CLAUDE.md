@@ -34,7 +34,7 @@ Media/RecordingGuards.cs: 录屏防翻车：麦克风 dBFS 与电平表、开录
 Media/RecordingMath.cs: 录屏码率公式（与 mac 同）、偶数尺寸、GIF 尺寸与帧率上限、计时格式
 Input/DeepLink.cs: rockshot:// 与命令行动词的唯一路由表，路由与别名照抄 mac 版；不支持的功能解析为 null
 Input/HotkeyGesture.cs: 快捷键文本 "Ctrl+Alt+Shift+4" 的解析与输出
-Config/RockshotConfig.cs: config.toml 的强类型模型与默认快捷键；[capture.screenshot] 含 comparison_window_shows_image_pane；[capture.ocr] 含 after_action、window_auto_copy；[capture.translate] 含 selected_engine、enabled_engines、primary_language、secondary_language、target_language；[recording] 段与 mac 同名键；[annotate] watermark_text、[clipboard] paste_queue_order
+Config/RockshotConfig.cs: config.toml 的强类型模型与默认快捷键；[capture.screenshot] 含 comparison_window_shows_image_pane、include_rockshot；[capture.ocr] 含 after_action、window_auto_copy；[capture.translate] 含 selected_engine、enabled_engines、primary_language、secondary_language、target_language；[recording] 段与 mac 同名键；[annotate] watermark_text、[clipboard] paste_queue_order
 Config/ConfigStore.cs: 读写 TOML；保留未知键；任一值非法则整份回退默认并报告问题
 Text/TextFold.cs: 搜索用的大小写与变音折叠（含纯 ASCII/CJK 单遍快路径）及 PngHeader 零解码读取 PNG 宽高
 Text/OcrText.cs: OCR 结果拼行，删去中日韩字间空格
@@ -52,6 +52,7 @@ Annotate/AnnotateMath.cs: 标注第二批工具的纯规则：贴纸表（与 ma
 Annotate/TextAnnotationMath.cs: 文字标注与反差描边纯规则：多行按键裁决（Enter 换行 / Ctrl+Enter 提交 / Esc 取消）、字号夹取与等比缩放、标签内边距与圆角、精选字体表（含可选开源中文字体）、浅深色反差描边色与箭头描边宽
 Annotate/InPlaceTextPatch.cs: 原位改字纯算法（BGRA32）：OCR 单击整行与框选多行匹配（合并中日韩字间空格）、外侧 2px 三邻域中位数采样 + Coons 双线性背景补丁合成、前景色/字号/粗体估算
 Annotate/AnnotateCoreRules.cs: 标注核心几何、像素算子与快捷键守卫：直/弯/锥形箭头（ArrowGeometryMath）、虚线（LineDashRules）、高斯模糊与骨架采样（RedactionPixelOps）、90° 旋转翻转（ImageTransformMath）、Ctrl+C/Enter 快捷复制守卫（AnnotateShortcutRules）
+Annotate/BackdropStudioModels.cs: 截图美化引擎 2.0 跨端纯数学与值模型（四类背景源、8 种程序化纹理、5 种自然光影、8 种画布比例、壁纸裁剪、同心圆角、纯色边采样与环境染色阴影）
 Composer/ComposerLayout.cs: 拼图工作室纯几何：多图条带（Smart 按 1.35 宽高比选方向）与六种前后对比/Bento 版式，照抄 mac 常量
 Composer/SmartSlicer.cs: 长图切片：逐行能量、目标页高、在空白谷里下刀，照抄 mac SmartImageSlicerService
 Composer/MockupPreset.cs: 八个 3D 倾斜预设（角度、透视、留白）与相机视角换算

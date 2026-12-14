@@ -31,6 +31,7 @@ internal sealed class CaptureService
     private readonly Func<bool> showCursor;
     private readonly Func<bool> showMagnifier;
     private readonly Func<bool> showShortcutTips;
+    private readonly Func<bool> includeRockshot;
     private readonly DisplayCapabilities caps;
     private readonly LinuxClipboardBackend clipboard;
     private int shortcutTipCursor;
@@ -43,18 +44,21 @@ internal sealed class CaptureService
         Func<bool> showMagnifier,
         DisplayCapabilities caps,
         LinuxClipboardBackend clipboard,
-        Func<bool>? showShortcutTips = null)
+        Func<bool>? showShortcutTips = null,
+        Func<bool>? includeRockshot = null)
     {
         this.showCursor = showCursor;
         this.showMagnifier = showMagnifier;
         this.showShortcutTips = showShortcutTips ?? (() => true);
+        this.includeRockshot = includeRockshot ?? (() => false);
         this.caps = caps;
         this.clipboard = clipboard;
     }
 
     public Task<IReadOnlyList<CapturedShot>> FullscreenAsync()
     {
-        ChromeVisibilityRequested?.Invoke(false);
+        var hideChrome = !includeRockshot();
+        if (hideChrome) ChromeVisibilityRequested?.Invoke(false);
         try
         {
             var grabs = LinuxScreenGrabber.GrabAllMonitors(showCursor(), caps);
@@ -63,13 +67,14 @@ internal sealed class CaptureService
         }
         finally
         {
-            ChromeVisibilityRequested?.Invoke(true);
+            if (hideChrome) ChromeVisibilityRequested?.Invoke(true);
         }
     }
 
     public Task<CapturedShot?> ActiveWindowAsync()
     {
-        ChromeVisibilityRequested?.Invoke(false);
+        var hideChrome = !includeRockshot();
+        if (hideChrome) ChromeVisibilityRequested?.Invoke(false);
         try
         {
             var g = LinuxScreenGrabber.GrabActiveWindow(showCursor(), caps);
@@ -77,7 +82,7 @@ internal sealed class CaptureService
         }
         finally
         {
-            ChromeVisibilityRequested?.Invoke(true);
+            if (hideChrome) ChromeVisibilityRequested?.Invoke(true);
         }
     }
 
@@ -85,7 +90,8 @@ internal sealed class CaptureService
     {
         if (lastArea is not { Width: > 0, Height: > 0 } rect)
             return AreaAsync();
-        ChromeVisibilityRequested?.Invoke(false);
+        var hideChrome = !includeRockshot();
+        if (hideChrome) ChromeVisibilityRequested?.Invoke(false);
         try
         {
             var g = LinuxScreenGrabber.GrabRegion(rect, showCursor(), caps);
@@ -93,13 +99,14 @@ internal sealed class CaptureService
         }
         finally
         {
-            ChromeVisibilityRequested?.Invoke(true);
+            if (hideChrome) ChromeVisibilityRequested?.Invoke(true);
         }
     }
 
     public async Task<CapturedShot?> AreaAsync(bool colorPickerOnly = false, CaptureTipMode? tipMode = null)
     {
-        ChromeVisibilityRequested?.Invoke(false);
+        var hideChrome = !includeRockshot();
+        if (hideChrome) ChromeVisibilityRequested?.Invoke(false);
         try
         {
             var frozen = LinuxScreenGrabber.GrabVirtualScreen(showCursor(), caps);
@@ -141,7 +148,7 @@ internal sealed class CaptureService
         }
         finally
         {
-            ChromeVisibilityRequested?.Invoke(true);
+            if (hideChrome) ChromeVisibilityRequested?.Invoke(true);
         }
     }
 

@@ -61,7 +61,8 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
             () => services.Config.Capture.ShowMagnifier,
             services.Capabilities,
             services.ClipboardBackend,
-            () => services.Config.Capture.ShowShortcutTips);
+            () => services.Config.Capture.ShowShortcutTips,
+            () => services.Config.Capture.IncludeRockshotInScreenshots);
 
         PostCapture = new PostCaptureHandler(
             () => services.Config,

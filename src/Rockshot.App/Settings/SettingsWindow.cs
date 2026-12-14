@@ -320,6 +320,8 @@ internal sealed class SettingsWindow : Window
                     Row(L10n.T("settings.format"), fmtBox),
                     Row(L10n.T("settings.namingTemplate"), TextField(cap.ScreenshotTemplate, v => { cap.ScreenshotTemplate = v; services.SaveConfig(); })),
                     Check(L10n.T("settings.showCursor"), cap.ShowCursor, v => { cap.ShowCursor = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.includeRockshot"), cap.IncludeRockshotInScreenshots, v => { cap.IncludeRockshotInScreenshots = v; services.SaveConfig(); }),
+                    new TextBlock { Text = L10n.T("settings.includeRockshotHint"), FontSize = 11.5, Foreground = Palette.BTextMuted, TextWrapping = TextWrapping.Wrap },
                     Check(L10n.T("settings.showMagnifier"), cap.ShowMagnifier, v => { cap.ShowMagnifier = v; services.SaveConfig(); }),
                     Check(L10n.T("settings.showShortcutTips"), cap.ShowShortcutTips, v => { cap.ShowShortcutTips = v; services.SaveConfig(); }),
                     Check(L10n.T("settings.after.save"), after.Save, v => { after.Save = v; services.SaveConfig(); }),

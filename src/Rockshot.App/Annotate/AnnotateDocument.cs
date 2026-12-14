@@ -6,6 +6,7 @@
  */
 using Rockshot.Core.Annotate;
 using Rockshot.Core.Media;
+using Rockshot.Linux;
 using SkiaSharp;
 
 namespace Rockshot.App.Annotate;
@@ -227,7 +228,18 @@ internal sealed record BackgroundStyle(
     int Padding = 48,
     int CornerRadius = 16,
     int ShadowBlur = 28,
-    bool WindowChrome = false);
+    bool WindowChrome = false,
+    BackdropSourceKind SourceKind = BackdropSourceKind.Gradient,
+    BackdropPatternKind Pattern = BackdropPatternKind.Dots,
+    BackdropLightingKind Lighting = BackdropLightingKind.None,
+    string SolidHex = "#1E293B",
+    string? WallpaperPath = null,
+    WallpaperFitMode WallpaperFit = WallpaperFitMode.Fill,
+    float WallpaperBlur = 0f,
+    float WallpaperDim = 0f,
+    BackdropAspectRatio AspectRatio = BackdropAspectRatio.Auto,
+    int Inset = 0,
+    bool AmbientShadow = false);
 
 internal sealed class AnnotateDocument
 {
@@ -252,6 +264,50 @@ internal sealed class AnnotateDocument
 
     public bool CanUndo => undo.Count > 0;
     public bool CanRedo => redo.Count > 0;
+
+    public SKRectI ImageBounds => CropRect is { Width: > 4, Height: > 4 } cr
+        ? cr
+        : new SKRectI(0, 0, BaseImage.Width, BaseImage.Height);
+
+    public BackdropLayout ComputeBackdropLayout()
+    {
+        var bounds = ImageBounds;
+        if (!Background.Enabled)
+        {
+            return BackdropStudioMath.ComputeLayout(
+                bounds.Width, bounds.Height, enabled: false, 0, 0, 0, false, BackdropAspectRatio.Auto);
+        }
+
+        var hasSolid = Background.Inset > 0 && HasSolidOuterEdges(bounds);
+        return BackdropStudioMath.ComputeLayout(
+            bounds.Width,
+            bounds.Height,
+            enabled: true,
+            padding: Background.Padding,
+            cornerRadius: Background.CornerRadius,
+            inset: Background.Inset,
+            hasWindowChrome: Background.WindowChrome,
+            aspectRatio: Background.AspectRatio,
+            hasSolidEdges: hasSolid);
+    }
+
+    public bool HasSolidOuterEdges(SKRectI bounds) =>
+        SampleOuterEdges(bounds).HasSolidEdges;
+
+    public (bool HasSolidEdges, SKColor EdgeColor) SampleOuterEdges(SKRectI bounds)
+    {
+        var x = Math.Clamp(bounds.Left, 0, Math.Max(0, BaseImage.Width - 1));
+        var y = Math.Clamp(bounds.Top, 0, Math.Max(0, BaseImage.Height - 1));
+        var w = Math.Clamp(bounds.Width, 0, BaseImage.Width - x);
+        var h = Math.Clamp(bounds.Height, 0, BaseImage.Height - y);
+        if (w < 4 || h < 4) return (false, new SKColor(0x1E, 0x24, 0x30));
+
+        using var cropped = ImageCodec.Crop(BaseImage, new SKRectI(x, y, x + w, y + h));
+        var bytes = cropped.GetPixelSpan();
+        var solid = BackdropStudioMath.HasSolidOuterEdges(bytes, cropped.Width, cropped.Height);
+        var (r, g, b) = BackdropStudioMath.SampleEdgeColor(bytes, cropped.Width, cropped.Height);
+        return (solid, new SKColor(r, g, b));
+    }
 
     public int NextCounterNumber() =>
         Items.OfType<CounterAnnotation>().Select(c => c.Number).DefaultIfEmpty(0).Max() + 1;

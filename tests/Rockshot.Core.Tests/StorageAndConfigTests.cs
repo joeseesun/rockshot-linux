@@ -260,6 +260,24 @@ public class ConfigTests
     public void HotkeyRejects(string input) => Assert.Null(HotkeyGesture.Parse(input));
 
     [Fact]
+    public void IncludeRockshotInScreenshotsRoundTrips()
+    {
+        using var dir = new TempDir();
+        var path = System.IO.Path.Combine(dir.Path, "config.toml");
+        var store = new ConfigStore(path);
+        var cfg = store.Load(out var issues);
+        Assert.Empty(issues);
+        Assert.False(cfg.Capture.IncludeRockshotInScreenshots);
+
+        cfg.Capture.IncludeRockshotInScreenshots = true;
+        store.Save(cfg);
+
+        var reloaded = store.Load(out var issues2);
+        Assert.Empty(issues2);
+        Assert.True(reloaded.Capture.IncludeRockshotInScreenshots);
+    }
+
+    [Fact]
     public void ExportLocationNormalizesExpandsAndResolvesParent()
     {
         using var dir = new TempDir();

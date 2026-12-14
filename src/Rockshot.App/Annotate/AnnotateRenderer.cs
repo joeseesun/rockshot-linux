@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖 SkiaSharp、Annotate/AnnotateDocument、Infrastructure/FontRegistry、Rockshot.Core.Media.ImageAdjust
- * [OUTPUT]: AnnotateRenderer（唯一 SkiaSharp 渲染器：画布预览与最终导出完全一致，含背景渐变/圆角/投影/窗口顶栏、全部标注工具、马赛克/骨架屏、保留马赛克的放大镜、印章、水印、原位补丁）
+ * [INPUT]: 依赖 SkiaSharp、Annotate/AnnotateDocument、Infrastructure/FontRegistry、Rockshot.Core.Annotate.BackdropStudioMath、Rockshot.Core.Media.ImageAdjust
+ * [OUTPUT]: AnnotateRenderer（唯一 SkiaSharp 渲染器：画布预览与最终导出完全一致，含美化 2.0 四背景源/8 套程序化纹理/5 套自然光影/8 种画布比例/同心 Inset/窗口顶栏/环境染色投影、全部标注工具、马赛克/骨架屏、保留马赛克的放大镜、印章、水印、原位补丁）
  * [POS]: 标注、快访预览、Mockup 与 Composer 共用同一套渐变与 Skia 渲染标准。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -24,6 +24,11 @@ internal static class AnnotateRenderer
         ("Paper", [new(0xF8, 0xFA, 0xFC), new(0xE2, 0xE8, 0xF0)]),
     ];
 
+    public static readonly string[] SolidPresets =
+    [
+        "#1E293B", "#0F172A", "#F8FAFC", "#FAF7F2", "#312E81", "#064E3B", "#7C2D12", "#831843",
+    ];
+
     public static SKBitmap Render(AnnotateDocument doc, bool includeBackground = true)
     {
         using var content = RenderContentLayer(doc);
@@ -37,31 +42,33 @@ internal static class AnnotateRenderer
 
         using var inner = cropped;
         var bg = doc.Background;
-        var chromeH = bg.WindowChrome ? 34 : 0;
-        var outW = inner.Width + bg.Padding * 2;
-        var outH = inner.Height + chromeH + bg.Padding * 2;
+        var layout = doc.ComputeBackdropLayout();
+        var outW = Math.Max(1, (int)Math.Ceiling(layout.CanvasWidth));
+        var outH = Math.Max(1, (int)Math.Ceiling(layout.CanvasHeight));
         var output = new SKBitmap(outW, outH, SKColorType.Bgra8888, SKAlphaType.Premul);
         using var canvas = new SKCanvas(output);
 
-        // 渐变背景
-        var grad = Gradients[Math.Clamp(bg.GradientIndex, 0, Gradients.Length - 1)];
-        using var bgPaint = new SKPaint
-        {
-            Shader = SKShader.CreateLinearGradient(new SKPoint(0, 0), new SKPoint(outW, outH), grad.Stops, SKShaderTileMode.Clamp),
-        };
-        canvas.DrawRect(0, 0, outW, outH, bgPaint);
+        var (shadowR, shadowG, shadowB) = DrawBackdrop(canvas, outW, outH, bg);
 
-        var cardRect = new SKRect(bg.Padding, bg.Padding, bg.Padding + inner.Width, bg.Padding + inner.Height + chromeH);
-        using var cardRound = new SKRoundRect(cardRect, bg.CornerRadius);
+        var cardRect = new SKRect(
+            (float)layout.CardRect.X,
+            (float)layout.CardRect.Y,
+            (float)(layout.CardRect.X + layout.CardRect.Width),
+            (float)(layout.CardRect.Y + layout.CardRect.Height));
+        using var cardRound = new SKRoundRect(cardRect, (float)layout.OuterCornerRadius);
 
-        // 柔和投影
+        // 柔和投影（可选环境染色阴影）
         if (bg.ShadowBlur > 0)
         {
+            var tint = bg.AmbientShadow
+                ? BackdropStudioMath.AmbientShadowRgb(shadowR, shadowG, shadowB)
+                : ((byte)0, (byte)0, (byte)0);
+            var shadowColor = new SKColor(tint.Item1, tint.Item2, tint.Item3, 120);
             using var shadowPaint = new SKPaint
             {
-                Color = new SKColor(0, 0, 0, 110),
+                Color = shadowColor,
                 IsAntialias = true,
-                ImageFilter = SKImageFilter.CreateDropShadowOnly(0, bg.ShadowBlur * 0.35f, bg.ShadowBlur * 0.45f, bg.ShadowBlur * 0.45f, new SKColor(0, 0, 0, 110)),
+                ImageFilter = SKImageFilter.CreateDropShadowOnly(0, bg.ShadowBlur * 0.35f, bg.ShadowBlur * 0.45f, bg.ShadowBlur * 0.45f, shadowColor),
             };
             canvas.DrawRoundRect(cardRound, shadowPaint);
         }
@@ -69,8 +76,16 @@ internal static class AnnotateRenderer
         canvas.Save();
         canvas.ClipRoundRect(cardRound, antialias: true);
 
+        if (layout.Inset > 0 || bg.WindowChrome)
+        {
+            var (_, edgeColor) = bg.Inset > 0 ? doc.SampleOuterEdges(doc.ImageBounds) : (false, new SKColor(0x1E, 0x24, 0x30));
+            using var cardBgPaint = new SKPaint { Color = bg.Inset > 0 ? edgeColor : new SKColor(0x1E, 0x24, 0x30) };
+            canvas.DrawRect(cardRect, cardBgPaint);
+        }
+
         if (bg.WindowChrome)
         {
+            var chromeH = (float)layout.HeaderHeight;
             using var barPaint = new SKPaint { Color = new SKColor(0x1E, 0x24, 0x30) };
             canvas.DrawRect(cardRect.Left, cardRect.Top, cardRect.Width, chromeH, barPaint);
             SKColor[] dots = [new(0xEF, 0x44, 0x44), new(0xF5, 0x9E, 0x0B), new(0x22, 0xC5, 0x5E)];
@@ -81,10 +96,215 @@ internal static class AnnotateRenderer
             }
         }
 
-        canvas.DrawBitmap(inner, cardRect.Left, cardRect.Top + chromeH);
+        var imgRect = new SKRect(
+            (float)layout.ImageRect.X,
+            (float)layout.ImageRect.Y,
+            (float)(layout.ImageRect.X + layout.ImageRect.Width),
+            (float)(layout.ImageRect.Y + layout.ImageRect.Height));
+        using var innerRound = new SKRoundRect(imgRect, (float)layout.InnerCornerRadius);
+        canvas.Save();
+        canvas.ClipRoundRect(innerRound, antialias: true);
+        canvas.DrawBitmap(inner, imgRect.Left, imgRect.Top);
+        canvas.Restore();
         canvas.Restore();
 
+        if (bg.Lighting != BackdropLightingKind.None)
+            DrawLightingOverlay(canvas, outW, outH, bg.Lighting);
+
         return output;
+    }
+
+    private static (byte R, byte G, byte B) DrawBackdrop(SKCanvas canvas, int outW, int outH, BackgroundStyle bg)
+    {
+        var grad = Gradients[Math.Clamp(bg.GradientIndex, 0, Gradients.Length - 1)];
+        var baseColor = grad.Stops[0];
+
+        switch (bg.SourceKind)
+        {
+            case BackdropSourceKind.Solid when BackdropStudioMath.TryParseHexColor(bg.SolidHex, out var sr, out var sg, out var sb):
+                using (var sp = new SKPaint { Color = new SKColor(sr, sg, sb) })
+                    canvas.DrawRect(0, 0, outW, outH, sp);
+                return (sr, sg, sb);
+
+            case BackdropSourceKind.Pattern:
+            {
+                var spec = BackdropStudioMath.PresetFor(bg.Pattern);
+                var (br, bgc, bb) = BackdropStudioMath.UnpackRgb(spec.BackgroundRgb);
+                var (ir, ig, ib) = BackdropStudioMath.UnpackRgb(spec.InkRgb);
+                using (var bgp = new SKPaint { Color = new SKColor(br, bgc, bb) })
+                    canvas.DrawRect(0, 0, outW, outH, bgp);
+                var inkAlpha = (byte)Math.Clamp((int)Math.Round(spec.InkAlpha * 255), 8, 220);
+                DrawPattern(canvas, outW, outH, spec, new SKColor(ir, ig, ib, inkAlpha));
+                return (br, bgc, bb);
+            }
+
+            case BackdropSourceKind.Wallpaper when !string.IsNullOrWhiteSpace(bg.WallpaperPath) && File.Exists(bg.WallpaperPath):
+            {
+                using var wp = ImageCodec.Load(bg.WallpaperPath!);
+                using var darkBg = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A) };
+                canvas.DrawRect(0, 0, outW, outH, darkBg);
+
+                var paint = new SKPaint { FilterQuality = SKFilterQuality.Medium, IsAntialias = true };
+                if (bg.WallpaperBlur > 0.5f)
+                    paint.ImageFilter = SKImageFilter.CreateBlur(bg.WallpaperBlur, bg.WallpaperBlur);
+                using (paint)
+                {
+                    if (bg.WallpaperFit == WallpaperFitMode.Tile)
+                    {
+                        using var shader = SKShader.CreateBitmap(wp, SKShaderTileMode.Repeat, SKShaderTileMode.Repeat);
+                        paint.Shader = shader;
+                        canvas.DrawRect(0, 0, outW, outH, paint);
+                    }
+                    else
+                    {
+                        var dest = BackdropStudioMath.ComputeWallpaperRect(outW, outH, wp.Width, wp.Height, bg.WallpaperFit);
+                        canvas.DrawBitmap(wp, new SKRect((float)dest.X, (float)dest.Y, (float)(dest.X + dest.Width), (float)(dest.Y + dest.Height)), paint);
+                    }
+                }
+                if (bg.WallpaperDim > 0.005f)
+                {
+                    var dimAlpha = (byte)Math.Clamp((int)Math.Round(bg.WallpaperDim * 255f), 0, 200);
+                    using var dimPaint = new SKPaint { Color = new SKColor(0, 0, 0, dimAlpha) };
+                    canvas.DrawRect(0, 0, outW, outH, dimPaint);
+                }
+                return (20, 24, 38);
+            }
+
+            default:
+                using (var bgPaint = new SKPaint
+                {
+                    Shader = SKShader.CreateLinearGradient(new SKPoint(0, 0), new SKPoint(outW, outH), grad.Stops, SKShaderTileMode.Clamp),
+                })
+                    canvas.DrawRect(0, 0, outW, outH, bgPaint);
+                return (baseColor.Red, baseColor.Green, baseColor.Blue);
+        }
+    }
+
+    private static void DrawPattern(SKCanvas canvas, int outW, int outH, BackdropPatternPreset spec, SKColor ink)
+    {
+        var step = (float)Math.Max(8, spec.CellSize);
+        using var fill = new SKPaint { Color = ink, IsAntialias = true };
+        using var stroke = new SKPaint { Color = ink, Style = SKPaintStyle.Stroke, StrokeWidth = (float)Math.Max(0.8, spec.LineWidth), IsAntialias = true };
+
+        switch (spec.Kind)
+        {
+            case BackdropPatternKind.Dots:
+                for (var y = step * 0.5f; y < outH; y += step)
+                for (var x = step * 0.5f; x < outW; x += step)
+                    canvas.DrawCircle(x, y, (float)spec.LineWidth, fill);
+                break;
+            case BackdropPatternKind.Grid:
+                for (var x = 0f; x <= outW; x += step) canvas.DrawLine(x, 0, x, outH, stroke);
+                for (var y = 0f; y <= outH; y += step) canvas.DrawLine(0, y, outW, y, stroke);
+                break;
+            case BackdropPatternKind.Diagonal:
+                for (var d = -outH; d < outW + outH; d += (int)step)
+                    canvas.DrawLine(d, 0, d + outH, outH, stroke);
+                break;
+            case BackdropPatternKind.Crosshatch:
+                for (var d = -outH; d < outW + outH; d += (int)step)
+                {
+                    canvas.DrawLine(d, 0, d + outH, outH, stroke);
+                    canvas.DrawLine(d + outH, 0, d, outH, stroke);
+                }
+                break;
+            case BackdropPatternKind.Ripples:
+            {
+                var cx = outW * 0.5f;
+                var cy = outH * 0.5f;
+                var maxR = MathF.Sqrt(outW * outW + outH * outH) * 0.65f;
+                for (var r = step; r <= maxR; r += step)
+                    canvas.DrawCircle(cx, cy, r, stroke);
+                break;
+            }
+            case BackdropPatternKind.Topo:
+                for (var y = step * 0.5f; y < outH + step; y += step * 0.7f)
+                {
+                    using var path = new SKPath();
+                    path.MoveTo(0, y);
+                    for (var x = 24f; x <= outW + 24f; x += 24f)
+                        path.LineTo(x, y + MathF.Sin(x * 0.015f + y * 0.03f) * 14f);
+                    canvas.DrawPath(path, stroke);
+                }
+                break;
+            case BackdropPatternKind.Paper:
+                for (var x = 0f; x < outW; x += step) canvas.DrawLine(x, 0, x, outH, stroke);
+                break;
+            case BackdropPatternKind.Fluted:
+                for (var x = 0f; x < outW; x += step)
+                {
+                    using var fp = new SKPaint
+                    {
+                        Shader = SKShader.CreateLinearGradient(
+                            new SKPoint(x, 0), new SKPoint(x + step * 0.55f, 0),
+                            [new SKColor(255, 255, 255, 40), new SKColor(0, 0, 0, 0)],
+                            SKShaderTileMode.Clamp),
+                    };
+                    canvas.DrawRect(x, 0, step * 0.55f, outH, fp);
+                }
+                break;
+        }
+    }
+
+    private static void DrawLightingOverlay(SKCanvas canvas, int outW, int outH, BackdropLightingKind lighting)
+    {
+        switch (lighting)
+        {
+            case BackdropLightingKind.WindowFrame:
+            case BackdropLightingKind.Blinds:
+            {
+                using var shade = new SKPaint { Color = new SKColor(5, 8, 16, 38), IsAntialias = true };
+                var rays = lighting == BackdropLightingKind.Blinds ? 8 : 3;
+                var stripW = outW / (rays * 1.4f);
+                canvas.Save();
+                canvas.RotateDegrees(-18, outW * 0.5f, outH * 0.5f);
+                for (var i = 0; i < rays; i++)
+                    canvas.DrawRect(i * stripW * 1.5f - 40f, -outH, stripW * 0.55f, outH * 3f, shade);
+                canvas.Restore();
+                break;
+            }
+            case BackdropLightingKind.Foliage:
+            {
+                using var leaf = new SKPaint { Color = new SKColor(4, 9, 8, 30), IsAntialias = true };
+                (float Fx, float Fy, float Fr)[] spots = [(0.14f, 0.18f, 0.18f), (0.32f, 0.08f, 0.14f), (0.78f, 0.22f, 0.20f), (0.88f, 0.72f, 0.17f), (0.18f, 0.84f, 0.16f)];
+                foreach (var (fx, fy, fr) in spots)
+                    canvas.DrawOval(outW * fx, outH * fy, outW * fr, outH * fr * 0.65f, leaf);
+                break;
+            }
+            case BackdropLightingKind.StudioBeam:
+            {
+                var cx = outW * 0.22f;
+                var cy = outH * 0.15f;
+                var rad = MathF.Max(outW, outH) * 0.75f;
+                using var beam = new SKPaint
+                {
+                    Shader = SKShader.CreateRadialGradient(
+                        new SKPoint(cx, cy), rad,
+                        [new SKColor(255, 250, 230, 58), new SKColor(255, 250, 230, 0)],
+                        SKShaderTileMode.Clamp),
+                };
+                canvas.DrawRect(0, 0, outW, outH, beam);
+                break;
+            }
+            case BackdropLightingKind.Prism:
+            {
+                using var prism = new SKPaint
+                {
+                    Shader = SKShader.CreateLinearGradient(
+                        new SKPoint(0, 0), new SKPoint(outW, outH * 0.8f),
+                        [
+                            new SKColor(255, 255, 255, 0),
+                            new SKColor(236, 72, 153, 34),
+                            new SKColor(56, 189, 248, 34),
+                            new SKColor(255, 255, 255, 0),
+                        ],
+                        [0.20f, 0.45f, 0.60f, 0.85f],
+                        SKShaderTileMode.Clamp),
+                };
+                canvas.DrawRect(0, 0, outW, outH, prism);
+                break;
+            }
+        }
     }
 
     private static SKBitmap RenderContentLayer(AnnotateDocument doc)
