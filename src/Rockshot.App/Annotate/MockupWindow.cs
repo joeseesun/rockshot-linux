@@ -63,6 +63,11 @@ internal sealed class MockupWindow : Window
         dock.Children.Add(new Border { Padding = new Thickness(16), Child = preview });
         Content = dock;
 
+        Closed += (_, _) =>
+        {
+            SkiaAvaloniaBridge.ReplaceSource(preview, null);
+            source.Dispose();
+        };
         Refresh();
     }
 
@@ -125,6 +130,6 @@ internal sealed class MockupWindow : Window
     private void Refresh()
     {
         using var bmp = RenderCurrent();
-        preview.Source = SkiaAvaloniaBridge.ToAvaloniaBitmap(bmp);
+        SkiaAvaloniaBridge.ReplaceSource(preview, SkiaAvaloniaBridge.ToAvaloniaBitmap(bmp));
     }
 }

@@ -174,6 +174,7 @@ internal sealed partial class AnnotateWindow : Window
             wheelHudTimer?.Stop();
             copyFlashTimer?.Stop();
             copyFlashTimer = null;
+            SkiaAvaloniaBridge.ReplaceSource(previewImage, null);
         };
         RebuildInspector();
         RefreshCanvas();
@@ -741,7 +742,7 @@ internal sealed partial class AnnotateWindow : Window
     private void RefreshCanvas()
     {
         using var rendered = AnnotateRenderer.Render(doc, includeBackground: true, selectedItemId: selectedItem?.Id);
-        previewImage.Source = SkiaAvaloniaBridge.ToAvaloniaBitmap(rendered);
+        SkiaAvaloniaBridge.ReplaceSource(previewImage, SkiaAvaloniaBridge.ToAvaloniaBitmap(rendered));
         statusLabel.Text = $"Tool: {activeTool} · {rendered.Width}×{rendered.Height} · {doc.Items.Count} items";
     }
 

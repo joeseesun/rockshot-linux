@@ -288,4 +288,85 @@ public class LinuxPlatformTests
         public override void Post(SendOrPostCallback d, object? state) => Interlocked.Increment(ref PostCount);
         public override void Send(SendOrPostCallback d, object? state) => Interlocked.Increment(ref PostCount);
     }
+
+    [Fact]
+    public unsafe void DirectPixelCopyHandlesContiguousPaddedStrideAndColorConversion()
+    {
+        using var bgra = new SKBitmap(4, 3, SKColorType.Bgra8888, SKAlphaType.Premul);
+        bgra.SetPixel(0, 0, new SKColor(0x11, 0x22, 0x33, 0xFF));
+        bgra.SetPixel(3, 2, new SKColor(0xAA, 0xBB, 0xCC, 0xFF));
+
+        using var normBgra = ImageCodec.NormalizeForDirectCopy(bgra, out var isRgba, out var alpha);
+        Assert.Null(normBgra);
+        Assert.False(isRgba);
+        Assert.Equal(SKAlphaType.Premul, alpha);
+
+        const int dstStride = 24; // 4*4 = 16 bytes + 8 bytes row padding
+        var dstBuffer = new byte[dstStride * 3];
+        Array.Fill(dstBuffer, (byte)0xEE);
+        fixed (byte* dstPtr = dstBuffer)
+        {
+            ImageCodec.CopyPixelRows(bgra.GetPixels(), bgra.RowBytes, (IntPtr)dstPtr, dstStride, 4 * 4, 3);
+        }
+
+        // BGRA byte order at (0,0): B=0x33, G=0x22, R=0x11, A=0xFF
+        Assert.Equal((byte)0x33, dstBuffer[0]);
+        Assert.Equal((byte)0x22, dstBuffer[1]);
+        Assert.Equal((byte)0x11, dstBuffer[2]);
+        Assert.Equal((byte)0xFF, dstBuffer[3]);
+        // Padding bytes at end of row 0 untouched
+        Assert.Equal((byte)0xEE, dstBuffer[16]);
+        Assert.Equal((byte)0xEE, dstBuffer[23]);
+        // BGRA byte order at (3,2): offset = 2 * 24 + 3 * 4 = 60
+        Assert.Equal((byte)0xCC, dstBuffer[60]);
+        Assert.Equal((byte)0xBB, dstBuffer[61]);
+        Assert.Equal((byte)0xAA, dstBuffer[62]);
+        Assert.Equal((byte)0xFF, dstBuffer[63]);
+
+        using var gray = new SKBitmap(2, 2, SKColorType.Gray8, SKAlphaType.Opaque);
+        using var converted = ImageCodec.NormalizeForDirectCopy(gray, out var grayIsRgba, out var grayAlpha);
+        Assert.NotNull(converted);
+        Assert.False(grayIsRgba);
+        Assert.Equal(SKAlphaType.Premul, grayAlpha);
+        Assert.Equal(SKColorType.Bgra8888, converted!.ColorType);
+    }
+
+    [Fact]
+    public void TryLoadCachedImageCachesByPathAndMtimeAndReloadsOnModification()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "rs-wpcache-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "wall.png");
+        try
+        {
+            using (var bmp1 = ImageCodec.CreateDiagnosticBitmap(120, 80, "W1"))
+                ImageCodec.Save(bmp1, path, ImageFormat.Png);
+            File.SetLastWriteTimeUtc(path, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+
+            var beforeLoads = ImageCodec.CachedImageDiskLoads;
+            var img1 = ImageCodec.TryLoadCachedImage(path);
+            var afterFirst = ImageCodec.CachedImageDiskLoads;
+            var img2 = ImageCodec.TryLoadCachedImage(path);
+            var afterSecond = ImageCodec.CachedImageDiskLoads;
+
+            Assert.NotNull(img1);
+            Assert.Same(img1, img2);
+            Assert.Equal(beforeLoads + 1, afterFirst);
+            Assert.Equal(afterFirst, afterSecond);
+            Assert.Equal(120, img1!.Width);
+
+            using (var bmp2 = ImageCodec.CreateDiagnosticBitmap(200, 140, "W2"))
+                ImageCodec.Save(bmp2, path, ImageFormat.Png);
+            File.SetLastWriteTimeUtc(path, new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc));
+
+            var img3 = ImageCodec.TryLoadCachedImage(path);
+            Assert.NotNull(img3);
+            Assert.Equal(200, img3!.Width);
+            Assert.Equal(afterSecond + 1, ImageCodec.CachedImageDiskLoads);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
 }

@@ -202,10 +202,11 @@ internal sealed class QuickAccessManager
             Closed += (_, _) =>
             {
                 dismissTimer?.Stop();
+                SkiaAvaloniaBridge.ReplaceSource(thumb, null);
                 onRemoved(this);
             };
         }
 
-        public void ReloadThumbnail() => thumb.Source = SkiaAvaloniaBridge.TryLoadBitmap(Shot.Path);
+        public void ReloadThumbnail() => SkiaAvaloniaBridge.ReplaceSource(thumb, SkiaAvaloniaBridge.TryLoadBitmap(Shot.Path));
     }
 }

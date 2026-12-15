@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 SkiaSharp、Rockshot.Core.Config.ImageFormat
- * [OUTPUT]: ImageCodec（Encode/Decode/Load/Save/Crop/Scale/Extension/FormatFor）
- * [POS]: 跨平台图像编解码与位图裁剪工具，统一使用 SkiaSharp 输出 PNG / JPEG / WebP。
+ * [OUTPUT]: ImageCodec（Encode/Decode/Load/TryLoadCachedImage/Save/Crop/ResizeToMaxEdge/NormalizeForDirectCopy/CopyPixelRows/Extension/FormatFor）
+ * [POS]: 跨平台图像编解码、直接像素缓冲复制与按 (path, mtime) 缓存壁纸的统一工具层。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 using Rockshot.Core.Config;
@@ -55,6 +55,133 @@ public static class ImageCodec
     {
         var bmp = SKBitmap.Decode(path);
         return bmp ?? throw new InvalidOperationException($"Failed to decode image: {path}");
+    }
+
+    private sealed record CachedImageEntry(string FullPath, DateTime LastWriteUtc, long Length, SKImage Image);
+    private static readonly object ImageCacheLock = new();
+    private static readonly List<CachedImageEntry> ImageCache = [];
+    private const int MaxCachedImages = 4;
+    internal static int CachedImageDiskLoads;
+
+    public static SKImage? TryLoadCachedImage(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        string fullPath;
+        DateTime mtimeUtc;
+        long length;
+        try
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists) return null;
+            fullPath = fi.FullName;
+            mtimeUtc = fi.LastWriteTimeUtc;
+            length = fi.Length;
+        }
+        catch
+        {
+            return null;
+        }
+
+        lock (ImageCacheLock)
+        {
+            for (var i = 0; i < ImageCache.Count; i++)
+            {
+                var entry = ImageCache[i];
+                if (string.Equals(entry.FullPath, fullPath, StringComparison.Ordinal)
+                    && entry.LastWriteUtc == mtimeUtc
+                    && entry.Length == length)
+                {
+                    if (i > 0)
+                    {
+                        ImageCache.RemoveAt(i);
+                        ImageCache.Insert(0, entry);
+                    }
+                    return entry.Image;
+                }
+            }
+        }
+
+        SKImage loaded;
+        try
+        {
+            using var bmp = Load(fullPath);
+            loaded = SKImage.FromBitmap(bmp);
+            Interlocked.Increment(ref CachedImageDiskLoads);
+        }
+        catch
+        {
+            return null;
+        }
+
+        lock (ImageCacheLock)
+        {
+            for (var i = ImageCache.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(ImageCache[i].FullPath, fullPath, StringComparison.Ordinal))
+                {
+                    ImageCache[i].Image.Dispose();
+                    ImageCache.RemoveAt(i);
+                }
+            }
+
+            ImageCache.Insert(0, new CachedImageEntry(fullPath, mtimeUtc, length, loaded));
+            while (ImageCache.Count > MaxCachedImages)
+            {
+                var evicted = ImageCache[^1];
+                ImageCache.RemoveAt(ImageCache.Count - 1);
+                evicted.Image.Dispose();
+            }
+            return loaded;
+        }
+    }
+
+    public static SKBitmap? NormalizeForDirectCopy(SKBitmap sk, out bool isRgba, out SKAlphaType alphaType)
+    {
+        if (sk.ColorType is SKColorType.Bgra8888 or SKColorType.Rgba8888 && sk.GetPixels() != IntPtr.Zero)
+        {
+            isRgba = sk.ColorType == SKColorType.Rgba8888;
+            alphaType = sk.AlphaType is SKAlphaType.Unpremul or SKAlphaType.Opaque ? sk.AlphaType : SKAlphaType.Premul;
+            return null;
+        }
+
+        var converted = new SKBitmap(Math.Max(1, sk.Width), Math.Max(1, sk.Height), SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(converted);
+        canvas.DrawBitmap(sk, 0, 0);
+        isRgba = false;
+        alphaType = SKAlphaType.Premul;
+        return converted;
+    }
+
+    public static unsafe void CopyPixelRows(
+        IntPtr src,
+        int srcRowBytes,
+        IntPtr dst,
+        int dstRowBytes,
+        int rowBytesToCopy,
+        int height)
+    {
+        if (src == IntPtr.Zero || dst == IntPtr.Zero || rowBytesToCopy <= 0 || height <= 0)
+            return;
+        if (srcRowBytes < rowBytesToCopy || dstRowBytes < rowBytesToCopy)
+            throw new ArgumentOutOfRangeException(nameof(rowBytesToCopy), "Row stride is smaller than copied row byte length.");
+
+        var srcPtr = (byte*)src;
+        var dstPtr = (byte*)dst;
+        if (srcRowBytes == rowBytesToCopy && dstRowBytes == rowBytesToCopy)
+        {
+            var total = (long)rowBytesToCopy * height;
+            Buffer.MemoryCopy(srcPtr, dstPtr, total, total);
+            return;
+        }
+
+        for (var y = 0; y < height; y++)
+        {
+            Buffer.MemoryCopy(
+                srcPtr + (long)y * srcRowBytes,
+                dstPtr + (long)y * dstRowBytes,
+                dstRowBytes,
+                rowBytesToCopy);
+        }
     }
 
     public static SKBitmap Crop(SKBitmap source, SKRectI rect)

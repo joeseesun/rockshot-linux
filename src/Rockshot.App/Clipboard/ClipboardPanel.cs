@@ -9,6 +9,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Rockshot.App.Infrastructure;
 using Rockshot.App.Theme;
@@ -31,6 +32,7 @@ internal sealed class ClipboardPanel : Window
     private string? activeTag;
     private List<FeedItem> items = [];
     private int selectedIndex = -1;
+    private Bitmap? currentPreviewBitmap;
 
     public Action? OpenSettings { get; set; }
     public Action<FeedItem>? EnqueuePaste { get; set; }
@@ -164,6 +166,12 @@ internal sealed class ClipboardPanel : Window
             if (AllowRealClose) return;
             e.Cancel = true;
             Hide();
+        };
+        Closed += (_, _) =>
+        {
+            previewHost.Child = null;
+            currentPreviewBitmap?.Dispose();
+            currentPreviewBitmap = null;
         };
         library.Changed += () => Dispatcher.UIThread.Post(RefreshAll);
 
@@ -404,6 +412,9 @@ internal sealed class ClipboardPanel : Window
 
     private void RenderPreview(FeedItem? item)
     {
+        var previousBitmap = currentPreviewBitmap;
+        currentPreviewBitmap = null;
+
         if (item is null)
         {
             previewHost.Child = new TextBlock
@@ -413,6 +424,7 @@ internal sealed class ClipboardPanel : Window
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            previousBitmap?.Dispose();
             return;
         }
 
@@ -441,6 +453,7 @@ internal sealed class ClipboardPanel : Window
 
         if (ClipLibrary.IsImageItem(item) && library.ResolveImagePath(item) is { } path && SkiaAvaloniaBridge.TryLoadBitmap(path) is { } avBmp)
         {
+            currentPreviewBitmap = avBmp;
             body.Children.Add(new Border
             {
                 Background = Palette.BSidebarBg,
@@ -532,6 +545,7 @@ internal sealed class ClipboardPanel : Window
         body.Children.Add(BuildTagEditorSection(item));
 
         previewHost.Child = new ScrollViewer { Content = body };
+        previousBitmap?.Dispose();
     }
 
     private Control BuildTagEditorSection(FeedItem item)

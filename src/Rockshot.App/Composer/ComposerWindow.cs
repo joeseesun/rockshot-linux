@@ -205,6 +205,12 @@ internal sealed class ComposerWindow : Window
         dock.Children.Add(new Border { Padding = new Thickness(16), Child = preview });
         Content = dock;
 
+        Closed += (_, _) =>
+        {
+            SkiaAvaloniaBridge.ReplaceSource(preview, null);
+            foreach (var img in images) img.Dispose();
+            images.Clear();
+        };
         Refresh();
     }
 
@@ -254,7 +260,7 @@ internal sealed class ComposerWindow : Window
     private void Refresh()
     {
         using var bmp = RenderPreviewBitmap();
-        preview.Source = SkiaAvaloniaBridge.ToAvaloniaBitmap(bmp);
+        SkiaAvaloniaBridge.ReplaceSource(preview, SkiaAvaloniaBridge.ToAvaloniaBitmap(bmp));
         var sliceNote = mode == ComposerMode.Slicer && images.Count > 0
             ? $" · {ComposerRenderer.SliceLongImage(images[0], sliceAspect).Count} slices ({sliceAspect.Label()})"
             : "";

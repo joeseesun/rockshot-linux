@@ -138,9 +138,8 @@ internal static class AnnotateRenderer
                 return (br, bgc, bb);
             }
 
-            case BackdropSourceKind.Wallpaper when !string.IsNullOrWhiteSpace(bg.WallpaperPath) && File.Exists(bg.WallpaperPath):
+            case BackdropSourceKind.Wallpaper when ImageCodec.TryLoadCachedImage(bg.WallpaperPath) is { } wp:
             {
-                using var wp = ImageCodec.Load(bg.WallpaperPath!);
                 using var darkBg = new SKPaint { Color = new SKColor(0x0F, 0x17, 0x2A) };
                 canvas.DrawRect(0, 0, outW, outH, darkBg);
 
@@ -151,14 +150,14 @@ internal static class AnnotateRenderer
                 {
                     if (bg.WallpaperFit == WallpaperFitMode.Tile)
                     {
-                        using var shader = SKShader.CreateBitmap(wp, SKShaderTileMode.Repeat, SKShaderTileMode.Repeat);
+                        using var shader = SKShader.CreateImage(wp, SKShaderTileMode.Repeat, SKShaderTileMode.Repeat);
                         paint.Shader = shader;
                         canvas.DrawRect(0, 0, outW, outH, paint);
                     }
                     else
                     {
                         var dest = BackdropStudioMath.ComputeWallpaperRect(outW, outH, wp.Width, wp.Height, bg.WallpaperFit);
-                        canvas.DrawBitmap(wp, new SKRect((float)dest.X, (float)dest.Y, (float)(dest.X + dest.Width), (float)(dest.Y + dest.Height)), paint);
+                        canvas.DrawImage(wp, new SKRect((float)dest.X, (float)dest.Y, (float)(dest.X + dest.Width), (float)(dest.Y + dest.Height)), paint);
                     }
                 }
                 if (bg.WallpaperDim > 0.005f)
