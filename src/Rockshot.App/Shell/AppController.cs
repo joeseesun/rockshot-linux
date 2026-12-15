@@ -142,6 +142,7 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
             services.SaveConfig();
         };
         AnnotateWindow.ShowSidebarOnOpen = () => services.Config.Annotate.ShowSidebarOnOpen;
+        AnnotateWindow.ScrollWheelAdjustEnabled = () => services.Config.Annotate.ScrollWheelAdjustEnabled;
         AnnotateWindow.ShowSidebarOnOpenChanged = show =>
         {
             if (services.Config.Annotate.ShowSidebarOnOpen == show) return;

@@ -328,6 +328,8 @@ internal sealed class SettingsWindow : Window
                     Check(L10n.T("settings.after.copy"), after.CopyFile, v => { after.CopyFile = v; services.SaveConfig(); }),
                     Check(L10n.T("settings.after.quickAccess"), after.QuickAccess, v => { after.QuickAccess = v; services.SaveConfig(); }),
                     Check(L10n.T("settings.after.annotate"), after.OpenAnnotate, v => { after.OpenAnnotate = v; services.SaveConfig(); }),
+                    Check(L10n.T("settings.annotate.scrollWheel"), services.Config.Annotate.ScrollWheelAdjustEnabled, v => { services.Config.Annotate.ScrollWheelAdjustEnabled = v; services.SaveConfig(); }),
+                    new TextBlock { Text = L10n.T("settings.annotate.scrollWheelHint"), FontSize = 11.5, Foreground = Palette.BTextMuted, TextWrapping = TextWrapping.Wrap },
                 },
             }),
             ocrSectionCard,

@@ -55,10 +55,14 @@ internal sealed class BoxAnnotation : AnnotationItem
     public SKRect Rect { get; set; }
     public StrokePattern Pattern { get; set; } = StrokePattern.Solid;
     public RedactStyle Redact { get; set; } = RedactStyle.Mosaic;
+    public float CornerRadius { get; set; } = 6f;
+    public int BlurIntensity { get; set; } = 10;
+    public float SpotlightOpacity { get; set; } = 0.57f;
 
     public override AnnotationItem Clone() => new BoxAnnotation
     {
         Id = Id, Color = Color, StrokeWidth = StrokeWidth, Kind = Kind, Rect = Rect, Pattern = Pattern, Redact = Redact,
+        CornerRadius = CornerRadius, BlurIntensity = BlurIntensity, SpotlightOpacity = SpotlightOpacity,
     };
     public override void Offset(float dx, float dy) => Rect = SKRect.Create(Rect.Left + dx, Rect.Top + dy, Rect.Width, Rect.Height);
     public override SKRect Bounds() => Rect;
@@ -110,18 +114,15 @@ internal sealed class TextAnnotation : AnnotationItem
     public float FontSize { get; set; } = 22f;
     public bool Bold { get; set; }
     public bool PillBackground { get; set; } = true;
+    public float? MaxWidth { get; set; }
+    public float? MinHeight { get; set; }
 
     public override AnnotationItem Clone() => new TextAnnotation
     {
-        Id = Id, Color = Color, StrokeWidth = StrokeWidth, Origin = Origin, Text = Text, FontId = FontId, FontSize = FontSize, Bold = Bold, PillBackground = PillBackground,
+        Id = Id, Color = Color, StrokeWidth = StrokeWidth, Origin = Origin, Text = Text, FontId = FontId, FontSize = FontSize, Bold = Bold, PillBackground = PillBackground, MaxWidth = MaxWidth, MinHeight = MinHeight,
     };
     public override void Offset(float dx, float dy) => Origin = new(Origin.X + dx, Origin.Y + dy);
-    public override SKRect Bounds()
-    {
-        var lines = Math.Max(1, Text.Split('\n').Length);
-        var maxChars = Math.Max(4, Text.Split('\n').Max(l => l.Length));
-        return SKRect.Create(Origin.X, Origin.Y, maxChars * FontSize * 0.65f + 24, lines * FontSize * 1.4f + 12);
-    }
+    public override SKRect Bounds() => AnnotateTextHandles.Measure(this).Bounds;
 }
 
 internal sealed class CounterAnnotation : AnnotationItem
@@ -243,7 +244,7 @@ internal sealed record BackgroundStyle(
 
 internal sealed class AnnotateDocument
 {
-    private sealed record Snapshot(
+    internal sealed record Snapshot(
         SKBitmap BaseImage,
         List<AnnotationItem> Items,
         SKRectI? Crop,
@@ -317,6 +318,15 @@ internal sealed class AnnotateDocument
         undo.Push(Capture());
         redo.Clear();
         mutate();
+        Dirty = true;
+    }
+
+    internal Snapshot CaptureSnapshot() => Capture();
+
+    internal void PushUndoSnapshot(Snapshot snapshot)
+    {
+        undo.Push(snapshot);
+        redo.Clear();
         Dirty = true;
     }
 

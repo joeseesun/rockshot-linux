@@ -29,9 +29,9 @@ internal static class AnnotateRenderer
         "#1E293B", "#0F172A", "#F8FAFC", "#FAF7F2", "#312E81", "#064E3B", "#7C2D12", "#831843",
     ];
 
-    public static SKBitmap Render(AnnotateDocument doc, bool includeBackground = true)
+    public static SKBitmap Render(AnnotateDocument doc, bool includeBackground = true, Guid? selectedItemId = null)
     {
-        using var content = RenderContentLayer(doc);
+        using var content = RenderContentLayer(doc, selectedItemId);
 
         var cropped = doc.CropRect is { Width: > 4, Height: > 4 } cr
             ? ImageCodec.Crop(content, cr)
@@ -307,7 +307,7 @@ internal static class AnnotateRenderer
         }
     }
 
-    private static SKBitmap RenderContentLayer(AnnotateDocument doc)
+    private static SKBitmap RenderContentLayer(AnnotateDocument doc, Guid? selectedItemId = null)
     {
         var baseBmp = ApplyAdjustments(doc.BaseImage, doc.Adjustments);
         using var canvas = new SKCanvas(baseBmp);
@@ -365,6 +365,12 @@ internal static class AnnotateRenderer
                         DrawWatermark(canvas, baseBmp.Width, baseBmp.Height, wm);
                         break;
                 }
+            }
+
+            if (selectedItemId is { } selId &&
+                doc.Items.FirstOrDefault(i => i.Id == selId) is TextAnnotation selectedText)
+            {
+                AnnotateTextHandles.DrawSelectionChrome(canvas, selectedText);
             }
         }
         finally
@@ -433,8 +439,9 @@ internal static class AnnotateRenderer
 
             case RedactStyle.Blur:
                 using (var sub = ImageCodec.Crop(surface, ri))
-                using (var p = new SKPaint { ImageFilter = SKImageFilter.CreateBlur(10, 10) })
                 {
+                    var sigma = Math.Clamp(box.BlurIntensity * 1.1f + 1f, 2f, 24f);
+                    using var p = new SKPaint { ImageFilter = SKImageFilter.CreateBlur(sigma, sigma) };
                     canvas.Save();
                     canvas.ClipRect(r);
                     canvas.DrawBitmap(sub, ri.Left, ri.Top, p);
@@ -443,7 +450,7 @@ internal static class AnnotateRenderer
                 break;
 
             default: // Mosaic
-                const int block = 12;
+                var block = Math.Clamp((int)Math.Round(4 + box.BlurIntensity * 1.4), 4, 36);
                 using (var sub = ImageCodec.Crop(surface, ri))
                 {
                     var smallW = Math.Max(1, sub.Width / block);
@@ -475,8 +482,15 @@ internal static class AnnotateRenderer
     {
         using var path = new SKPath { FillType = SKPathFillType.EvenOdd };
         path.AddRect(new SKRect(0, 0, w, h));
-        foreach (var s in spots) path.AddRoundRect(new SKRoundRect(Normalize(s.Rect), 8));
-        using var dim = new SKPaint { Color = new SKColor(0, 0, 0, 145), IsAntialias = true };
+        foreach (var s in spots)
+        {
+            var nr = Normalize(s.Rect);
+            var rad = Math.Clamp(s.CornerRadius, 0f, Math.Min(nr.Width, nr.Height) / 2f);
+            path.AddRoundRect(new SKRoundRect(nr, rad));
+        }
+        var opacity = Math.Clamp(spots[^1].SpotlightOpacity, 0.10f, 0.90f);
+        var alpha = (byte)Math.Clamp((int)Math.Round(opacity * 255), 25, 230);
+        using var dim = new SKPaint { Color = new SKColor(0, 0, 0, alpha), IsAntialias = true };
         canvas.DrawPath(path, dim);
     }
 
@@ -492,7 +506,11 @@ internal static class AnnotateRenderer
             PathEffect = DashFor(box.Pattern, box.StrokeWidth),
         };
         if (box.Kind == BoxKind.Ellipse) canvas.DrawOval(r, p);
-        else canvas.DrawRoundRect(new SKRoundRect(r, 6), p);
+        else
+        {
+            var rad = Math.Clamp(box.CornerRadius, 0f, Math.Min(r.Width, r.Height) / 2f);
+            canvas.DrawRoundRect(new SKRoundRect(r, rad), p);
+        }
     }
 
     private static void DrawLine(SKCanvas canvas, LineAnnotation line)
@@ -576,6 +594,8 @@ internal static class AnnotateRenderer
     private static void DrawText(SKCanvas canvas, TextAnnotation text)
     {
         if (string.IsNullOrEmpty(text.Text)) return;
+        var metrics = AnnotateTextHandles.Measure(text);
+        var box = metrics.Bounds;
         using var paint = new SKPaint
         {
             Color = text.PillBackground ? SKColors.White : text.Color,
@@ -584,10 +604,6 @@ internal static class AnnotateRenderer
             FakeBoldText = text.Bold,
             IsAntialias = true,
         };
-        var lines = text.Text.Split('\n');
-        var lineH = text.FontSize * 1.32f;
-        var maxW = lines.Max(l => paint.MeasureText(l));
-        var box = new SKRect(text.Origin.X, text.Origin.Y, text.Origin.X + maxW + 20, text.Origin.Y + lines.Length * lineH + 12);
 
         if (text.PillBackground)
         {
@@ -595,8 +611,10 @@ internal static class AnnotateRenderer
             canvas.DrawRoundRect(new SKRoundRect(box, 8), bg);
         }
 
-        for (var i = 0; i < lines.Length; i++)
-            canvas.DrawText(lines[i], box.Left + 10, box.Top + 6 + (i + 0.85f) * lineH, paint);
+        var textBlockH = metrics.Lines.Count * metrics.LineHeight;
+        var topOffset = Math.Max(metrics.PadY, (box.Height - textBlockH) * 0.5f);
+        for (var i = 0; i < metrics.Lines.Count; i++)
+            canvas.DrawText(metrics.Lines[i], box.Left + metrics.PadX, box.Top + topOffset + (i + 0.85f) * metrics.LineHeight, paint);
     }
 
     private static void DrawCounter(SKCanvas canvas, CounterAnnotation c)
@@ -642,7 +660,7 @@ internal static class AnnotateRenderer
         canvas.DrawBitmap(snapshot, srcRect, dstRect, samplePaint);
         canvas.Restore();
 
-        using var border = new SKPaint { Color = m.Color, Style = SKPaintStyle.Stroke, StrokeWidth = 4f, IsAntialias = true };
+        using var border = new SKPaint { Color = m.Color, Style = SKPaintStyle.Stroke, StrokeWidth = Math.Max(1.5f, m.StrokeWidth), IsAntialias = true };
         canvas.DrawCircle(m.Lens, m.Radius, border);
     }
 

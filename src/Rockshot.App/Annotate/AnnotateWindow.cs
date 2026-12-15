@@ -24,7 +24,7 @@ using SkiaSharp;
 
 namespace Rockshot.App.Annotate;
 
-internal sealed class AnnotateWindow : Window
+internal sealed partial class AnnotateWindow : Window
 {
     public static Action<string>? Saved { get; set; }
     public static Func<string>? DefaultDirectory { get; set; }
@@ -37,6 +37,7 @@ internal sealed class AnnotateWindow : Window
     public static Action<string>? LastSolidColorUsed { get; set; }
     public static Func<bool>? ShowSidebarOnOpen { get; set; }
     public static Action<bool>? ShowSidebarOnOpenChanged { get; set; }
+    public static Func<bool>? ScrollWheelAdjustEnabled { get; set; }
 
     private static readonly SKColor[] Swatches =
     [
@@ -61,11 +62,27 @@ internal sealed class AnnotateWindow : Window
     private RedactStyle activeRedact = RedactStyle.Mosaic;
     private string activeFontId = "lxgw";
     private string activeSticker = "zhHighlight";
+    private float activeRectCornerRadius = 6f;
+    private float activeFilledCornerRadius = 6f;
+    private float activeSpotlightCornerRadius = 8f;
+    private int activeBlurIntensity = 10;
+    private float activeSpotlightOpacity = 0.57f;
+    private float activeFontSize = 22f;
+    private float activeMagnifierZoom = 2.5f;
+    private float activeMagnifierStroke = 4f;
+    private float activeCounterStroke = 3f;
+    private float activeWatermarkOpacity = 0.22f;
 
     private bool dragging;
     private SKPoint dragStart;
     private AnnotationItem? liveItem;
     private AnnotationItem? selectedItem;
+    private TextBoxHitZone activeTextHandle = TextBoxHitZone.None;
+    private SKRect textResizeStartBounds;
+    private float textResizeStartFontSize;
+    private float? textResizeStartMaxWidth;
+    private float? textResizeStartMinHeight;
+    private bool textHandleMutated;
     private bool isModalOpen;
     private Button? copyButton;
     private TextBlock? copyButtonLabel;
@@ -107,6 +124,7 @@ internal sealed class AnnotateWindow : Window
         canvasFrame.PointerPressed += OnCanvasPointerPressed;
         canvasFrame.PointerMoved += OnCanvasPointerMoved;
         canvasFrame.PointerReleased += OnCanvasPointerReleased;
+        canvasFrame.PointerWheelChanged += OnCanvasPointerWheelChanged;
 
         statusLabel = new TextBlock { FontSize = 11.5, Foreground = Palette.BTextMuted, VerticalAlignment = VerticalAlignment.Center };
         rightInspector = new StackPanel { Spacing = 10, Width = 236 };
@@ -138,12 +156,22 @@ internal sealed class AnnotateWindow : Window
         root.Children.Add(topBar);
         root.Children.Add(bottomBar);
         root.Children.Add(inspectorPanel);
-        root.Children.Add(new Border { Padding = new Thickness(14), Child = canvasFrame });
+        var centerViewport = new Grid
+        {
+            Children =
+            {
+                new Border { Padding = new Thickness(14), Child = canvasFrame },
+                BuildWheelHud(),
+            },
+        };
+        root.Children.Add(centerViewport);
         Content = root;
 
         AddHandler(KeyDownEvent, OnEditorKeyDown, RoutingStrategies.Tunnel);
         Closed += (_, _) =>
         {
+            FlushWheelTransaction();
+            wheelHudTimer?.Stop();
             copyFlashTimer?.Stop();
             copyFlashTimer = null;
         };
@@ -218,8 +246,8 @@ internal sealed class AnnotateWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                UiKit.IconButton(Icons.Undo, "Undo (Ctrl+Z)", () => { if (doc.Undo()) RefreshCanvas(); }, size: 28),
-                UiKit.IconButton(Icons.Redo, "Redo (Ctrl+Y)", () => { if (doc.Redo()) RefreshCanvas(); }, size: 28),
+                UiKit.IconButton(Icons.Undo, "Undo (Ctrl+Z)", PerformUndo, size: 28),
+                UiKit.IconButton(Icons.Redo, "Redo (Ctrl+Y)", PerformRedo, size: 28),
                 UiKit.ActionButton("Sidebar", () =>
                 {
                     inspectorPanel.IsVisible = !inspectorPanel.IsVisible;
@@ -703,6 +731,7 @@ internal sealed class AnnotateWindow : Window
 
     private void SelectTool(AnnotateTool tool)
     {
+        FlushWheelTransaction();
         activeTool = tool;
         if (tool != AnnotateTool.Select)
             selectedItem = null;
@@ -711,7 +740,7 @@ internal sealed class AnnotateWindow : Window
 
     private void RefreshCanvas()
     {
-        using var rendered = AnnotateRenderer.Render(doc, includeBackground: true);
+        using var rendered = AnnotateRenderer.Render(doc, includeBackground: true, selectedItemId: selectedItem?.Id);
         previewImage.Source = SkiaAvaloniaBridge.ToAvaloniaBitmap(rendered);
         statusLabel.Text = $"Tool: {activeTool} · {rendered.Width}×{rendered.Height} · {doc.Items.Count} items";
     }
@@ -760,7 +789,7 @@ internal sealed class AnnotateWindow : Window
                 BoxAnnotation b => SKRect.Inflate(AnnotateRenderer.Normalize(b.Rect), tol, tol).Contains(pt),
                 CounterAnnotation c => double.Hypot(pt.X - c.Center.X, pt.Y - c.Center.Y) <= 20,
                 StampAnnotation s => double.Hypot(pt.X - s.Center.X, pt.Y - s.Center.Y) <= 28,
-                TextAnnotation t => Math.Abs(pt.X - t.Origin.X) <= 120 && Math.Abs(pt.Y - t.Origin.Y) <= 28,
+                TextAnnotation t => SKRect.Inflate(t.Bounds(), tol, tol).Contains(pt),
                 LineAnnotation l => Math.Min(l.A.X, l.B.X) - tol <= pt.X && pt.X <= Math.Max(l.A.X, l.B.X) + tol
                                     && Math.Min(l.A.Y, l.B.Y) - tol <= pt.Y && pt.Y <= Math.Max(l.A.Y, l.B.Y) + tol,
                 _ => false,
@@ -773,7 +802,25 @@ internal sealed class AnnotateWindow : Window
     private void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(previewImage).Properties.IsLeftButtonPressed) return;
+        FlushWheelTransaction();
         dragStart = ToImagePoint(e);
+
+        if (selectedItem is TextAnnotation selText && activeTool is AnnotateTool.Select or AnnotateTool.Text)
+        {
+            var zone = AnnotateTextHandles.HitTest(selText, dragStart);
+            if (zone != TextBoxHitZone.None)
+            {
+                activeTextHandle = zone;
+                textResizeStartBounds = selText.Bounds();
+                textResizeStartFontSize = selText.FontSize;
+                textResizeStartMaxWidth = selText.MaxWidth;
+                textResizeStartMinHeight = selText.MinHeight;
+                textHandleMutated = false;
+                dragging = true;
+                return;
+            }
+        }
+
         dragging = true;
 
         switch (activeTool)
@@ -781,13 +828,21 @@ internal sealed class AnnotateWindow : Window
             case AnnotateTool.Select:
                 selectedItem = FindAnnotationAt(dragStart);
                 dragging = false;
+                RefreshCanvas();
                 statusLabel.Text = selectedItem is not null
                     ? $"Selected {selectedItem.GetType().Name} · Esc to deselect"
                     : $"Tool: {activeTool} · {doc.BaseImage.Width}×{doc.BaseImage.Height} · {doc.Items.Count} items";
                 break;
 
             case AnnotateTool.Counter:
-                doc.Commit(() => doc.Items.Add(new CounterAnnotation { Center = dragStart, Number = doc.NextCounterNumber(), Color = activeColor }));
+                doc.Commit(() => doc.Items.Add(new CounterAnnotation
+                {
+                    Center = dragStart,
+                    Number = doc.NextCounterNumber(),
+                    Color = activeColor,
+                    StrokeWidth = activeCounterStroke,
+                    Radius = 10f + activeCounterStroke * 2f,
+                }));
                 dragging = false;
                 RefreshCanvas();
                 break;
@@ -835,6 +890,14 @@ internal sealed class AnnotateWindow : Window
                     StrokeWidth = activeStrokeWidth,
                     Pattern = activePattern,
                     Redact = activeRedact,
+                    CornerRadius = activeTool switch
+                    {
+                        AnnotateTool.FilledRectangle => activeFilledCornerRadius,
+                        AnnotateTool.Spotlight => activeSpotlightCornerRadius,
+                        _ => activeRectCornerRadius,
+                    },
+                    BlurIntensity = activeBlurIntensity,
+                    SpotlightOpacity = activeSpotlightOpacity,
                 };
                 doc.Commit(() => doc.Items.Add(liveItem));
                 break;
@@ -854,7 +917,14 @@ internal sealed class AnnotateWindow : Window
                 break;
 
             case AnnotateTool.Magnifier:
-                liveItem = new MagnifierAnnotation { Source = dragStart, Lens = dragStart, Color = SKColors.White };
+                liveItem = new MagnifierAnnotation
+                {
+                    Source = dragStart,
+                    Lens = dragStart,
+                    Color = SKColors.White,
+                    StrokeWidth = activeMagnifierStroke,
+                    Zoom = activeMagnifierZoom,
+                };
                 doc.Commit(() => doc.Items.Add(liveItem));
                 break;
 
@@ -867,8 +937,42 @@ internal sealed class AnnotateWindow : Window
 
     private void OnCanvasPointerMoved(object? sender, PointerEventArgs e)
     {
-        if (!dragging || liveItem is null) return;
         var cur = ToImagePoint(e);
+        if (!dragging)
+        {
+            if (selectedItem is TextAnnotation hoverText && activeTool is AnnotateTool.Select or AnnotateTool.Text)
+            {
+                var zone = AnnotateTextHandles.HitTest(hoverText, cur);
+                var cursorType = AnnotateTextHandles.CursorForZone(zone);
+                previewImage.Cursor = cursorType is { } ct ? new Cursor(ct) : Cursor.Default;
+            }
+            else
+            {
+                previewImage.Cursor = Cursor.Default;
+            }
+            return;
+        }
+
+        if (activeTextHandle != TextBoxHitZone.None && selectedItem is TextAnnotation resizeText)
+        {
+            if (!textHandleMutated)
+            {
+                doc.Commit(() => { });
+                textHandleMutated = true;
+            }
+            AnnotateTextHandles.ApplyResizeDrag(
+                resizeText,
+                activeTextHandle,
+                textResizeStartBounds,
+                textResizeStartFontSize,
+                textResizeStartMaxWidth,
+                textResizeStartMinHeight,
+                cur);
+            RefreshCanvas();
+            return;
+        }
+
+        if (liveItem is null) return;
         switch (liveItem)
         {
             case StrokeAnnotation s: s.Points.Add(cur); break;
@@ -889,6 +993,8 @@ internal sealed class AnnotateWindow : Window
     {
         if (!dragging) return;
         dragging = false;
+        activeTextHandle = TextBoxHitZone.None;
+        textHandleMutated = false;
         if (activeTool == AnnotateTool.Crop)
         {
             var end = ToImagePoint(e);
@@ -905,15 +1011,17 @@ internal sealed class AnnotateWindow : Window
         var box = new TextBox { Watermark = "Enter annotation text (Ctrl+Enter to commit)", AcceptsReturn = true, Width = 340, Height = 86 };
         var result = await ShowInputDialogAsync("Text Annotation", box);
         if (string.IsNullOrWhiteSpace(result)) return;
-        doc.Commit(() => doc.Items.Add(new TextAnnotation
+        var created = new TextAnnotation
         {
             Origin = origin,
             Text = result,
             Color = activeColor,
             FontId = activeFontId,
-            FontSize = 22f,
+            FontSize = activeFontSize,
             PillBackground = true,
-        }));
+        };
+        doc.Commit(() => doc.Items.Add(created));
+        selectedItem = doc.Items.FirstOrDefault(i => i.Id == created.Id) ?? created;
         RefreshCanvas();
     }
 
@@ -1001,6 +1109,7 @@ internal sealed class AnnotateWindow : Window
 
     private void AddWatermark()
     {
+        FlushWheelTransaction();
         var text = WatermarkText?.Invoke() ?? "Rockshot";
         WatermarkTextUsed?.Invoke(text);
         doc.Commit(() => doc.Items.Add(new WatermarkAnnotation
@@ -1009,6 +1118,7 @@ internal sealed class AnnotateWindow : Window
             Style = WatermarkStyle.Tiled,
             Area = new SKRect(0, 0, doc.BaseImage.Width, doc.BaseImage.Height),
             Color = SKColors.Black,
+            Opacity = activeWatermarkOpacity,
         }));
         RefreshCanvas();
     }
@@ -1155,8 +1265,8 @@ internal sealed class AnnotateWindow : Window
 
         if (hasCtrl)
         {
-            if (e.Key == Key.Z) { if (doc.Undo()) RefreshCanvas(); e.Handled = true; return; }
-            if (e.Key == Key.Y) { if (doc.Redo()) RefreshCanvas(); e.Handled = true; return; }
+            if (e.Key == Key.Z) { PerformUndo(); e.Handled = true; return; }
+            if (e.Key == Key.Y) { PerformRedo(); e.Handled = true; return; }
             if (e.Key == Key.S) { _ = SaveAsync(); e.Handled = true; return; }
             if (e.KeyModifiers.HasFlag(KeyModifiers.Shift) && e.Key == Key.E) { SelectTool(AnnotateTool.InPlaceText); e.Handled = true; return; }
             return;
