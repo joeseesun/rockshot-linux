@@ -187,4 +187,105 @@ public class LinuxPlatformTests
         Assert.Equal((ulong)'v', LinuxHotkeyService.ToXKeysym("V"));
         Assert.Equal(0xFFBEUL, LinuxHotkeyService.ToXKeysym("F1"));
     }
+
+    [Fact]
+    public void TryRunBytesDrainsLargeStderrAndDoesNotHangOnInheritedChildFd()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var bytes = ProcessRunner.TryRunBytes(
+            "/bin/sh",
+            ["-c", "dd if=/dev/zero bs=1024 count=256 2>/dev/null >&2; printf 'rockshot-ok'; sleep 5 &"],
+            timeoutMs: 2000);
+        sw.Stop();
+
+        Assert.NotNull(bytes);
+        Assert.Equal("rockshot-ok", System.Text.Encoding.ASCII.GetString(bytes!));
+        Assert.True(sw.ElapsedMilliseconds < 2000, $"Expected fast return without waiting for inherited child FD, took {sw.ElapsedMilliseconds}ms");
+    }
+
+    [Fact]
+    public void WriteStdinDetachedTimesOutWhenChildBlocksLargeStdin()
+    {
+        var payload = new byte[256 * 1024];
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var ok = ProcessRunner.WriteStdinDetached("/bin/sh", ["-c", "sleep 5"], payload, timeoutMs: 250);
+        sw.Stop();
+
+        Assert.False(ok);
+        Assert.True(sw.ElapsedMilliseconds < 2000, $"Expected bounded timeout on blocked >64KB stdin, took {sw.ElapsedMilliseconds}ms");
+    }
+
+    [Fact]
+    public async Task ReadStreamChunkSamplesContinuousStreamAndComputesPcmRms()
+    {
+        var chunk = await ProcessRunner.ReadStreamChunkAsync(
+            "/bin/dd",
+            ["if=/dev/zero", "bs=1024"],
+            targetBytes: 1280,
+            timeoutMs: 1000);
+
+        Assert.NotNull(chunk);
+        Assert.Equal(1280, chunk!.Length);
+        Assert.Equal(0.0, LinuxMediaRecorder.ComputePcm16LeRms(chunk), precision: 6);
+
+        var loudPcm = new byte[256];
+        for (var i = 0; i < loudPcm.Length / 2; i++)
+        {
+            short sample = (i % 2 == 0) ? (short)16384 : (short)-16384;
+            loudPcm[i * 2] = (byte)(sample & 0xFF);
+            loudPcm[i * 2 + 1] = (byte)((sample >> 8) & 0xFF);
+        }
+        var rms = LinuxMediaRecorder.ComputePcm16LeRms(loudPcm);
+        Assert.InRange(rms, 0.49, 0.51);
+    }
+
+    [Fact]
+    public async Task VideoRecorderDrainsPipeSendsSigIntAndNeverDeadlocksSyncContext()
+    {
+        var marker = Path.Combine(Path.GetTempPath(), $"rs-sigint-{Guid.NewGuid():N}.txt");
+        try
+        {
+            using var proc = LinuxMediaRecorder.StartProcess(
+                "/bin/sh",
+                [
+                    "-c",
+                    $"trap 'printf moov-ok > \"{marker}\"; exit 0' INT; dd if=/dev/zero bs=1024 count=256 2>/dev/null >&2; printf ready > \"{marker}\"; while :; do sleep 0.05; done"
+                ],
+                redirectStdin: false);
+
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (!File.Exists(marker) && DateTime.UtcNow < deadline)
+                await Task.Delay(20);
+            Assert.True(File.Exists(marker), "Recorder child failed to drain >64KB stderr and reach ready state.");
+
+            var prevCtx = SynchronizationContext.Current;
+            var deadlockTrapCtx = new RejectPostSynchronizationContext();
+            Task stopTask;
+            SynchronizationContext.SetSynchronizationContext(deadlockTrapCtx);
+            try
+            {
+                stopTask = LinuxMediaRecorder.StopVideoProcessAsync(proc, useSigInt: true, graceTimeoutMs: 2000);
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(prevCtx);
+            }
+
+            await stopTask;
+            Assert.Equal(0, deadlockTrapCtx.PostCount);
+            Assert.True(proc.HasExited);
+            Assert.Equal("moov-ok", File.ReadAllText(marker));
+        }
+        finally
+        {
+            try { if (File.Exists(marker)) File.Delete(marker); } catch { }
+        }
+    }
+
+    private sealed class RejectPostSynchronizationContext : SynchronizationContext
+    {
+        public int PostCount;
+        public override void Post(SendOrPostCallback d, object? state) => Interlocked.Increment(ref PostCount);
+        public override void Send(SendOrPostCallback d, object? state) => Interlocked.Increment(ref PostCount);
+    }
 }

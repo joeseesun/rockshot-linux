@@ -35,6 +35,7 @@ internal sealed class RecordingController : IDisposable
     private TextBlock? guardLabel;
     private DispatcherTimer? tickTimer;
     private MutedMicGuard? micGuard;
+    private int micProbeInFlight;
     private readonly InlineDiscardGuard discardGuard = new();
     private SKRectI lastRegion;
 
@@ -166,15 +167,31 @@ internal sealed class RecordingController : IDisposable
         {
             var elapsed = DateTimeOffset.UtcNow - recorder.StartedAt;
             timerLabel.Text = $"● {elapsed:mm\\:ss}";
-            if (micGuard is not null)
+            if (micGuard is { } activeGuard && Interlocked.CompareExchange(ref micProbeInFlight, 1, 0) == 0)
             {
-                var dbfs = MicLevel.Dbfs((float)LinuxMediaRecorder.ProbeMicLevelRms());
-                micGuard.Record(dbfs, elapsed.TotalSeconds);
-                micGuard.EvaluateElapsed(elapsed.TotalSeconds);
-                guardLabel.Text = micGuard.IsWarningVisible ? "Mic appears muted" : "";
+                _ = SampleMicLevelAsync(activeGuard);
             }
         };
         tickTimer.Start();
+    }
+
+    private async Task SampleMicLevelAsync(MutedMicGuard activeGuard)
+    {
+        try
+        {
+            var rms = await Task.Run(() => LinuxMediaRecorder.ProbeMicLevelRmsAsync());
+            if (bar is null || guardLabel is null || !ReferenceEquals(micGuard, activeGuard)) return;
+            var elapsed = (DateTimeOffset.UtcNow - recorder.StartedAt).TotalSeconds;
+            var dbfs = MicLevel.Dbfs((float)rms);
+            activeGuard.Record(dbfs, elapsed);
+            activeGuard.EvaluateElapsed(elapsed);
+            guardLabel.Text = activeGuard.IsWarningVisible ? "Mic appears muted" : "";
+        }
+        catch { }
+        finally
+        {
+            Interlocked.Exchange(ref micProbeInFlight, 0);
+        }
     }
 
     public void Dispose()
