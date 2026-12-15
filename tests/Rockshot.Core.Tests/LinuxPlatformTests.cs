@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖 Rockshot.Linux（SingleInstance、SecretStore、SystemIntegration、ImageCodec、OcrEngine、CloudShareService、HotkeyService）
+ * [INPUT]: 依赖 Rockshot.Linux（SingleInstance、SecretStore、SystemIntegration、ImageCodec、OcrEngine、CloudShareService、HotkeyService、ProcessRunner、LinuxMediaRecorder）
  * [OUTPUT]: Linux 平台抽象层实证单测
- * [POS]: 验证 Unix Socket IPC、密钥存储、XDG .desktop 注册、二维码编解码、Tesseract TSV 词框解析与 Skia 图像编解码。
+ * [POS]: 验证 Unix Socket IPC、异步密钥存储、XDG .desktop 注册、二维码编解码、Tesseract TSV 词框解析、>64KB 管道与继承句柄防死锁、录屏 SIGINT 收尾、像素直拷步幅与壁纸 mtime 缓存。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 using Rockshot.Core.Config;
@@ -363,6 +363,35 @@ public class LinuxPlatformTests
             Assert.NotNull(img3);
             Assert.Equal(200, img3!.Width);
             Assert.Equal(afterSecond + 1, ImageCodec.CachedImageDiskLoads);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public async Task SecretStoreAsyncAndDecodeQrAsyncRunOffSyncContext()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "rs-sec-async-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new LinuxSecretStore(dir);
+            await store.SetAsync("cloud:secret", "tok-abc");
+            Assert.True(store.TryGetCached("cloud:secret", out var cached));
+            Assert.Equal("tok-abc", cached);
+            Assert.Equal("tok-abc", await store.GetAsync("cloud:secret"));
+
+            var freshReader = new LinuxSecretStore(dir);
+            Assert.False(freshReader.TryGetCached("cloud:secret", out _));
+            Assert.Equal("tok-abc", await freshReader.GetAsync("cloud:secret"));
+
+            await store.DeleteAsync("cloud:secret");
+            Assert.Null(await store.GetAsync("cloud:secret"));
+
+            using var qr = LinuxOcrEngine.GenerateQr("https://rockshot.qiaomu.ai", 240);
+            Assert.Equal("https://rockshot.qiaomu.ai", await LinuxOcrEngine.DecodeQrAsync(qr));
         }
         finally
         {

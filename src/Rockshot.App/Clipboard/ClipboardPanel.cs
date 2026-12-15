@@ -27,6 +27,7 @@ internal sealed class ClipboardPanel : Window
     private readonly Border previewHost;
     private readonly TextBlock statusText;
     private readonly WrapPanel slashBar;
+    private readonly DispatcherTimer searchDebounceTimer;
 
     private FeedCategory currentCategory = FeedCategory.All;
     private string? activeTag;
@@ -56,6 +57,14 @@ internal sealed class ClipboardPanel : Window
         Background = Palette.BWindowBg;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
+        searchDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+        searchDebounceTimer.Tick += (_, _) =>
+        {
+            searchDebounceTimer.Stop();
+            selectedIndex = 0;
+            RefreshList();
+        };
+
         searchBox = new TextBox
         {
             Watermark = L10n.T("panel.searchHint"),
@@ -64,7 +73,11 @@ internal sealed class ClipboardPanel : Window
             VerticalContentAlignment = VerticalAlignment.Center,
             FontSize = 13,
         };
-        searchBox.TextChanged += (_, _) => RefreshList();
+        searchBox.TextChanged += (_, _) =>
+        {
+            searchDebounceTimer.Stop();
+            searchDebounceTimer.Start();
+        };
 
         slashBar = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
         foreach (var token in new[] { "/shot", "/img", "/code", "/link", "/color", "/fav", "/today" })
@@ -163,12 +176,14 @@ internal sealed class ClipboardPanel : Window
         KeyDown += OnPanelKeyDown;
         Closing += (_, e) =>
         {
+            searchDebounceTimer.Stop();
             if (AllowRealClose) return;
             e.Cancel = true;
             Hide();
         };
         Closed += (_, _) =>
         {
+            searchDebounceTimer.Stop();
             previewHost.Child = null;
             currentPreviewBitmap?.Dispose();
             currentPreviewBitmap = null;
@@ -183,6 +198,7 @@ internal sealed class ClipboardPanel : Window
 
     public void ShowPanel()
     {
+        searchDebounceTimer.Stop();
         RefreshAll();
         Show();
         Activate();
@@ -192,6 +208,16 @@ internal sealed class ClipboardPanel : Window
     public void SetSearchForTest(string query)
     {
         searchBox.Text = query;
+        searchDebounceTimer.Stop();
+        selectedIndex = 0;
+        RefreshList();
+    }
+
+    private void FlushPendingSearch()
+    {
+        if (!searchDebounceTimer.IsEnabled) return;
+        searchDebounceTimer.Stop();
+        selectedIndex = 0;
         RefreshList();
     }
 
@@ -347,6 +373,22 @@ internal sealed class ClipboardPanel : Window
         statusText.Text = $"{items.Count} items · Enter copy/paste · Ctrl+1..9 quick copy";
     }
 
+    private void RenderSelectionOnly()
+    {
+        if (items.Count == 0) return;
+        selectedIndex = Math.Clamp(selectedIndex, 0, items.Count - 1);
+        for (var i = 0; i < feedList.Children.Count && i < items.Count; i++)
+        {
+            if (feedList.Children[i] is Button rowBtn)
+            {
+                var selected = i == selectedIndex;
+                rowBtn.Background = selected ? Palette.BSelectedBg : Palette.BCardBg;
+                rowBtn.BorderBrush = selected ? Palette.BAccent : Palette.BStroke;
+            }
+        }
+        RenderPreview(items[selectedIndex]);
+    }
+
     private Control BuildRow(FeedItem item, int index)
     {
         var selected = index == selectedIndex;
@@ -405,7 +447,7 @@ internal sealed class ClipboardPanel : Window
             BorderBrush = selected ? Palette.BAccent : Palette.BStroke,
             BorderThickness = new Thickness(1),
         };
-        btn.Click += (_, _) => { selectedIndex = index; RefreshList(); };
+        btn.Click += (_, _) => { selectedIndex = index; RenderSelectionOnly(); };
         btn.DoubleTapped += (_, _) => ActivateItem(item);
         return btn;
     }
@@ -649,20 +691,22 @@ internal sealed class ClipboardPanel : Window
 
     private void OnPanelKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape) { Hide(); e.Handled = true; return; }
+        if (e.Key == Key.Escape) { searchDebounceTimer.Stop(); Hide(); e.Handled = true; return; }
         var focused = FocusManager?.GetFocusedElement();
         if (focused is TextBox && !ReferenceEquals(focused, searchBox)) return;
+
+        FlushPendingSearch();
 
         if (e.Key == Key.Down && items.Count > 0)
         {
             selectedIndex = Math.Min(items.Count - 1, selectedIndex + 1);
-            RefreshList();
+            RenderSelectionOnly();
             e.Handled = true;
         }
         else if (e.Key == Key.Up && items.Count > 0)
         {
             selectedIndex = Math.Max(0, selectedIndex - 1);
-            RefreshList();
+            RenderSelectionOnly();
             e.Handled = true;
         }
         else if (e.Key == Key.Enter && selectedIndex >= 0 && selectedIndex < items.Count)

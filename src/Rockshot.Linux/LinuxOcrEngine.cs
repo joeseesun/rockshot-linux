@@ -1,8 +1,7 @@
 /**
  * [INPUT]: 依赖 ProcessRunner、ImageCodec、SkiaSharp、ZXing.Net、Rockshot.Core.Ocr、Rockshot.Core.Text.OcrText
- * [OUTPUT]: LinuxOcrResult、LinuxOcrEngine（RecognizeAsync、DecodeQr、ParseTesseractTsv、IsAvailable）
- * [POS]: Linux 本地离线 OCR 与二维码识别服务。优先调用 Tesseract TSV（带精确单词框坐标），
- *        直接喂给 Core 的表格提取、代码还原、原位改字与敏感信息自动打码。
+ * [OUTPUT]: LinuxOcrResult、LinuxOcrEngine（RecognizeAsync、DecodeQr、DecodeQrAsync、ParseTesseractTsv、IsAvailable）
+ * [POS]: Linux 本地离线 OCR 与二维码识别服务。全部位图缩放、落盘、语言探测与 ZXing 解码均在后台线程执行，避免阻塞 UI 线程。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 using Rockshot.Core.Config;
@@ -20,39 +19,42 @@ public static class LinuxOcrEngine
 {
     public static bool IsAvailable => ProcessRunner.Has("tesseract");
 
-    public static async Task<LinuxOcrResult> RecognizeAsync(SKBitmap bitmap, CancellationToken ct = default)
+    public static Task<LinuxOcrResult> RecognizeAsync(SKBitmap bitmap, CancellationToken ct = default)
     {
         if (!ProcessRunner.Has("tesseract"))
-            return new LinuxOcrResult("", [], "none");
+            return Task.FromResult(new LinuxOcrResult("", [], "none"));
 
-        var tmp = Path.Combine(Path.GetTempPath(), $"rockshot-ocr-{Guid.NewGuid():N}.png");
-        try
+        return Task.Run(async () =>
         {
-            // 小图 2x 上采样以提升中英文小字识别精度，输出坐标再除回 scale
-            var scale = Math.Min(bitmap.Width, bitmap.Height) < 320 ? 2 : 1;
-            using var prepared = scale == 2
-                ? bitmap.Resize(new SKImageInfo(bitmap.Width * 2, bitmap.Height * 2, SKColorType.Bgra8888, SKAlphaType.Premul), SKFilterQuality.High)
-                : bitmap.Copy();
-            ImageCodec.Save(prepared, tmp, ImageFormat.Png);
+            var tmp = Path.Combine(Path.GetTempPath(), $"rockshot-ocr-{Guid.NewGuid():N}.png");
+            try
+            {
+                // 小图 2x 上采样以提升中英文小字识别精度，输出坐标再除回 scale
+                var scale = Math.Min(bitmap.Width, bitmap.Height) < 320 ? 2 : 1;
+                using var prepared = scale == 2
+                    ? bitmap.Resize(new SKImageInfo(bitmap.Width * 2, bitmap.Height * 2, SKColorType.Bgra8888, SKAlphaType.Premul), SKFilterQuality.High)
+                    : bitmap.Copy();
+                ImageCodec.Save(prepared, tmp, ImageFormat.Png);
 
-            var lang = DetectTesseractLangs();
-            var res = await ProcessRunner.RunAsync(
-                "tesseract",
-                [tmp, "stdout", "-l", lang, "--oem", "1", "--psm", "3", "tsv"],
-                timeoutMs: 15_000,
-                ct: ct);
+                var lang = await DetectTesseractLangsAsync(ct).ConfigureAwait(false);
+                var res = await ProcessRunner.RunAsync(
+                    "tesseract",
+                    [tmp, "stdout", "-l", lang, "--oem", "1", "--psm", "3", "tsv"],
+                    timeoutMs: 15_000,
+                    ct: ct).ConfigureAwait(false);
 
-            if (res.ExitCode != 0 || string.IsNullOrWhiteSpace(res.StdOut))
-                return new LinuxOcrResult("", [], "tesseract");
+                if (res.ExitCode != 0 || string.IsNullOrWhiteSpace(res.StdOut))
+                    return new LinuxOcrResult("", [], "tesseract");
 
-            var lines = ParseTesseractTsv(res.StdOut, scale);
-            var text = OcrText.JoinLines(lines.Select(l => l.Text));
-            return new LinuxOcrResult(text, lines, $"tesseract:{lang}");
-        }
-        finally
-        {
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-        }
+                var lines = ParseTesseractTsv(res.StdOut, scale);
+                var text = OcrText.JoinLines(lines.Select(l => l.Text));
+                return new LinuxOcrResult(text, lines, $"tesseract:{lang}");
+            }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+        }, ct);
     }
 
     public static IReadOnlyList<OcrLine> ParseTesseractTsv(string tsv, double scale = 1.0)
@@ -87,20 +89,26 @@ public static class LinuxOcrEngine
     }
 
     private static string? cachedLang;
-    private static string DetectTesseractLangs()
+    private static async Task<string> DetectTesseractLangsAsync(CancellationToken ct)
     {
-        if (cachedLang is not null) return cachedLang;
-        var list = ProcessRunner.TryRunText("tesseract", ["--list-langs"], 2000) ?? "";
+        if (Volatile.Read(ref cachedLang) is { } existing)
+            return existing;
+        var res = await ProcessRunner.RunAsync("tesseract", ["--list-langs"], 2000, ct: ct).ConfigureAwait(false);
+        var list = res.ExitCode == 0 ? res.StdOut : "";
         var hasChi = list.Contains("chi_sim", StringComparison.OrdinalIgnoreCase);
         var hasEng = list.Contains("eng", StringComparison.OrdinalIgnoreCase);
-        cachedLang = (hasChi, hasEng) switch
+        var detected = (hasChi, hasEng) switch
         {
             (true, true) => "chi_sim+eng",
             (true, false) => "chi_sim",
             _ => "eng",
         };
-        return cachedLang;
+        Volatile.Write(ref cachedLang, detected);
+        return detected;
     }
+
+    public static Task<string?> DecodeQrAsync(SKBitmap bitmap, CancellationToken ct = default) =>
+        Task.Run(() => DecodeQr(bitmap), ct);
 
     public static string? DecodeQr(SKBitmap bitmap)
     {

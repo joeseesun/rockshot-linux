@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Rockshot.Linux（ScreenGrabber/DisplayTopology/ImageCodec/ClipboardBackend）、Rockshot.Core.Capture（ScrollStitcher/AreaSelectionStateMachine）、Capture/SelectionOverlay
- * [OUTPUT]: CapturedShot、CaptureService（Fullscreen/Area/RepeatArea/ActiveWindow/Delayed/Scrolling/PickColor）
- * [POS]: 截屏流程协调器，管理最近选区、延时倒计时与滚动截图增量拼接。
+ * [OUTPUT]: CapturedShot、CaptureService（Fullscreen/Area/RepeatArea/ActiveWindow/Delayed/Scrolling）
+ * [POS]: 截屏流程协调器，管理防重入锁（重复触发快捷键时优雅取消活动选区/倒计时）、后台线程截屏与窗口枚举、最近选区与滚动截图增量拼接。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 using Avalonia;
@@ -35,6 +35,9 @@ internal sealed class CaptureService
     private readonly DisplayCapabilities caps;
     private readonly LinuxClipboardBackend clipboard;
     private int shortcutTipCursor;
+    private int captureBusy;
+    private SelectionOverlay? activeOverlay;
+    private CancellationTokenSource? activeCountdownCts;
     private SKRectI? lastArea;
 
     public event Action<bool>? ChromeVisibilityRequested;
@@ -55,69 +58,115 @@ internal sealed class CaptureService
         this.clipboard = clipboard;
     }
 
-    public Task<IReadOnlyList<CapturedShot>> FullscreenAsync()
+    private bool TryBeginCapture()
     {
+        if (Interlocked.CompareExchange(ref captureBusy, 1, 0) == 0)
+            return true;
+
+        if (activeOverlay is { } overlay)
+            Avalonia.Threading.Dispatcher.UIThread.Post(overlay.CancelSelection);
+        if (activeCountdownCts is { } cts)
+        {
+            try { cts.Cancel(); } catch { }
+        }
+        return false;
+    }
+
+    private void EndCapture() => Interlocked.Exchange(ref captureBusy, 0);
+
+    public async Task<IReadOnlyList<CapturedShot>> FullscreenAsync()
+    {
+        if (!TryBeginCapture()) return [];
         var hideChrome = !includeRockshot();
+        var cursor = showCursor();
         if (hideChrome) ChromeVisibilityRequested?.Invoke(false);
         try
         {
-            var grabs = LinuxScreenGrabber.GrabAllMonitors(showCursor(), caps);
-            var list = grabs.Select(g => new CapturedShot(g.Bitmap, g.Bounds, g.AppName, g.WindowTitle)).ToList();
-            return Task.FromResult<IReadOnlyList<CapturedShot>>(list);
+            var grabs = await Task.Run(() => LinuxScreenGrabber.GrabAllMonitors(cursor, caps));
+            return grabs.Select(g => new CapturedShot(g.Bitmap, g.Bounds, g.AppName, g.WindowTitle)).ToList();
         }
         finally
         {
             if (hideChrome) ChromeVisibilityRequested?.Invoke(true);
+            EndCapture();
         }
     }
 
-    public Task<CapturedShot?> ActiveWindowAsync()
+    public async Task<CapturedShot?> ActiveWindowAsync()
     {
+        if (!TryBeginCapture()) return null;
         var hideChrome = !includeRockshot();
+        var cursor = showCursor();
         if (hideChrome) ChromeVisibilityRequested?.Invoke(false);
         try
         {
-            var g = LinuxScreenGrabber.GrabActiveWindow(showCursor(), caps);
-            return Task.FromResult<CapturedShot?>(new CapturedShot(g.Bitmap, g.Bounds, g.AppName, g.WindowTitle));
+            var g = await Task.Run(() => LinuxScreenGrabber.GrabActiveWindow(cursor, caps));
+            return new CapturedShot(g.Bitmap, g.Bounds, g.AppName, g.WindowTitle);
         }
         finally
         {
             if (hideChrome) ChromeVisibilityRequested?.Invoke(true);
+            EndCapture();
         }
     }
 
-    public Task<CapturedShot?> RepeatAreaAsync()
+    public async Task<CapturedShot?> RepeatAreaAsync()
     {
         if (lastArea is not { Width: > 0, Height: > 0 } rect)
-            return AreaAsync();
+            return await AreaAsync();
+        if (!TryBeginCapture()) return null;
         var hideChrome = !includeRockshot();
+        var cursor = showCursor();
         if (hideChrome) ChromeVisibilityRequested?.Invoke(false);
         try
         {
-            var g = LinuxScreenGrabber.GrabRegion(rect, showCursor(), caps);
-            return Task.FromResult<CapturedShot?>(new CapturedShot(g.Bitmap, rect));
+            var g = await Task.Run(() => LinuxScreenGrabber.GrabRegion(rect, cursor, caps));
+            return new CapturedShot(g.Bitmap, rect);
         }
         finally
         {
             if (hideChrome) ChromeVisibilityRequested?.Invoke(true);
+            EndCapture();
         }
     }
 
     public async Task<CapturedShot?> AreaAsync(bool colorPickerOnly = false, CaptureTipMode? tipMode = null)
     {
-        var hideChrome = !includeRockshot();
-        if (hideChrome) ChromeVisibilityRequested?.Invoke(false);
+        if (!TryBeginCapture()) return null;
         try
         {
-            var frozen = LinuxScreenGrabber.GrabVirtualScreen(showCursor(), caps);
-            var windows = caps.WindowEnumerationSupported ? LinuxDisplayTopology.GetWindows(caps) : [];
+            return await AreaCoreAsync(colorPickerOnly, tipMode);
+        }
+        finally
+        {
+            EndCapture();
+        }
+    }
+
+    private async Task<CapturedShot?> AreaCoreAsync(bool colorPickerOnly, CaptureTipMode? tipMode)
+    {
+        var hideChrome = !includeRockshot();
+        var cursor = showCursor();
+        var magnifier = showMagnifier();
+        var tipsEnabled = showShortcutTips();
+        if (hideChrome) ChromeVisibilityRequested?.Invoke(false);
+        ScreenGrabResult? frozen = null;
+        try
+        {
+            var (grabbed, windows) = await Task.Run(() =>
+            {
+                var shot = LinuxScreenGrabber.GrabVirtualScreen(cursor, caps);
+                var wins = caps.WindowEnumerationSupported ? LinuxDisplayTopology.GetWindows(caps) : [];
+                return (shot, wins);
+            });
+            frozen = grabbed;
             var effectiveTipMode = tipMode ?? (colorPickerOnly ? CaptureTipMode.PickColor : CaptureTipMode.Area);
-            var tips = showShortcutTips() ? CaptureShortcutTips.TakeNext(effectiveTipMode, ref shortcutTipCursor) : [];
-            Func<(SKBitmap Bitmap, IReadOnlyList<WindowRectInfo> Windows)?> refreeze = () =>
+            var tips = tipsEnabled ? CaptureShortcutTips.TakeNext(effectiveTipMode, ref shortcutTipCursor) : [];
+            Func<Task<(SKBitmap Bitmap, IReadOnlyList<WindowRectInfo> Windows)?>> refreeze = () => Task.Run<(SKBitmap Bitmap, IReadOnlyList<WindowRectInfo> Windows)?>(() =>
             {
                 try
                 {
-                    var nextGrab = LinuxScreenGrabber.GrabVirtualScreen(showCursor(), caps);
+                    var nextGrab = LinuxScreenGrabber.GrabVirtualScreen(cursor, caps);
                     var nextWindows = caps.WindowEnumerationSupported ? LinuxDisplayTopology.GetWindows(caps) : [];
                     return (nextGrab.Bitmap, nextWindows);
                 }
@@ -125,17 +174,27 @@ internal sealed class CaptureService
                 {
                     return null;
                 }
-            };
-            var overlay = new SelectionOverlay(frozen.Bitmap, windows, showMagnifier(), colorPickerOnly, hex =>
+            });
+            var overlay = new SelectionOverlay(frozen.Bitmap, windows, magnifier, colorPickerOnly, hex =>
             {
                 clipboard.WriteText(hex);
             }, tips, colorPickerOnly ? null : refreeze);
-            var result = await overlay.RunSelectionAsync();
-            if (result is null)
+
+            activeOverlay = overlay;
+            SelectionResult? result;
+            try
             {
-                frozen.Dispose();
-                return null;
+                result = await overlay.RunSelectionAsync();
             }
+            finally
+            {
+                if (ReferenceEquals(activeOverlay, overlay))
+                    activeOverlay = null;
+            }
+
+            if (result is null)
+                return null;
+
             lastArea = result.Rect;
             var sourceBitmap = result.FinalBitmap ?? frozen.Bitmap;
             var cropped = ImageCodec.Crop(sourceBitmap, result.Rect);
@@ -143,59 +202,76 @@ internal sealed class CaptureService
             {
                 sourceBitmap.Dispose();
             }
-            frozen.Dispose();
             return new CapturedShot(cropped, result.Rect, PinImmediately: result.PinImmediately, AltHeld: result.AltHeld);
         }
         finally
         {
+            frozen?.Dispose();
             if (hideChrome) ChromeVisibilityRequested?.Invoke(true);
         }
     }
 
     public async Task<CapturedShot?> DelayedAsync(int seconds)
     {
-        var secs = Math.Clamp(seconds, 1, 60);
-        var label = new TextBlock
-        {
-            Text = secs.ToString(),
-            FontSize = 48,
-            FontWeight = FontWeight.Bold,
-            Foreground = Brushes.White,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var countdown = new Window
-        {
-            SystemDecorations = SystemDecorations.None,
-            Topmost = true,
-            Width = 110,
-            Height = 110,
-            CanResize = false,
-            ShowInTaskbar = false,
-            Background = Brushes.Transparent,
-            TransparencyLevelHint = [WindowTransparencyLevel.Transparent],
-            WindowStartupLocation = WindowStartupLocation.CenterScreen,
-            Content = new Border
-            {
-                Background = new SolidColorBrush(Color.FromArgb(220, 15, 23, 42)),
-                CornerRadius = new CornerRadius(24),
-                Child = label,
-            },
-        };
-        countdown.Show();
+        if (!TryBeginCapture()) return null;
         try
         {
-            for (var i = secs; i >= 1; i--)
+            var secs = Math.Clamp(seconds, 1, 60);
+            var label = new TextBlock
             {
-                label.Text = i.ToString();
-                await Task.Delay(1000);
+                Text = secs.ToString(),
+                FontSize = 48,
+                FontWeight = FontWeight.Bold,
+                Foreground = Brushes.White,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var countdown = new Window
+            {
+                SystemDecorations = SystemDecorations.None,
+                Topmost = true,
+                Width = 110,
+                Height = 110,
+                CanResize = false,
+                ShowInTaskbar = false,
+                Background = Brushes.Transparent,
+                TransparencyLevelHint = [WindowTransparencyLevel.Transparent],
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                Content = new Border
+                {
+                    Background = new SolidColorBrush(Color.FromArgb(220, 15, 23, 42)),
+                    CornerRadius = new CornerRadius(24),
+                    Child = label,
+                },
+            };
+
+            using var cts = new CancellationTokenSource();
+            activeCountdownCts = cts;
+            countdown.Show();
+            try
+            {
+                for (var i = secs; i >= 1; i--)
+                {
+                    label.Text = i.ToString();
+                    await Task.Delay(1000, cts.Token);
+                }
             }
+            catch (OperationCanceledException)
+            {
+                return null;
+            }
+            finally
+            {
+                if (ReferenceEquals(activeCountdownCts, cts))
+                    activeCountdownCts = null;
+                countdown.Close();
+            }
+            return await AreaCoreAsync(colorPickerOnly: false, tipMode: null);
         }
         finally
         {
-            countdown.Close();
+            EndCapture();
         }
-        return await AreaAsync();
     }
 
     public async Task<CapturedShot?> ScrollingAsync(CancellationToken ct = default)

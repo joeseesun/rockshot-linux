@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 System.Net.Http、Rockshot.Linux.LinuxSecretStore、Rockshot.Core.Translate、Rockshot.Core.Config.TranslateSection、Translate/TranslationOAuthService
- * [OUTPUT]: TranslationService（多服务并发翻译、LRU 缓存、模型拉取、1.2s 本机服务并发探测、接口实测、Google Neural TTS 下载、Linux 凭据读写）
+ * [OUTPUT]: TranslationService（多服务并发翻译、LRU 缓存、模型拉取、1.2s 本机服务并发探测、接口实测、Google Neural TTS 下载、异步 Linux 凭据读写）
  * [POS]: 截图翻译网络层，100% 对齐 CROSS_PLATFORM.md 第 9 节与全量模型生态。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -56,7 +56,7 @@ internal static class TranslationService
             TranslationEngine.FreeBilibili => await ChatAsync(
                 TranslationText.BilibiliBaseUrl, TranslationText.BilibiliModel, null, text, target, sl, sourceAppName, token),
             TranslationEngine.Endpoint => await ChatAsync(
-                options.EndpointBaseUrl, options.EndpointModel, ResolveStoredKeyForEndpoint(options.EndpointBaseUrl), text, target, sl, sourceAppName, token),
+                options.EndpointBaseUrl, options.EndpointModel, await ResolveStoredKeyForEndpointAsync(options.EndpointBaseUrl, token), text, target, sl, sourceAppName, token),
             _ => await GoogleAsync(text, sl, tl, token),
         };
 
@@ -78,7 +78,7 @@ internal static class TranslationService
     {
         var storedKey = !string.IsNullOrWhiteSpace(apiKeyOverride)
             ? apiKeyOverride
-            : (useStoredKey ? ResolveStoredKeyForEndpoint(baseUrl) : null);
+            : (useStoredKey ? await ResolveStoredKeyForEndpointAsync(baseUrl, token) : null);
 
         if (ShouldUseOAuthAccountTransport(baseUrl, storedKey))
             return await DiscoverOAuthAccountModelsAsync(storedKey!, token);
@@ -143,7 +143,7 @@ internal static class TranslationService
         string targetLangCode,
         CancellationToken token = default)
     {
-        var effectiveKey = !string.IsNullOrWhiteSpace(apiKeyOverride) ? apiKeyOverride : ResolveStoredKeyForEndpoint(baseUrl);
+        var effectiveKey = !string.IsNullOrWhiteSpace(apiKeyOverride) ? apiKeyOverride : await ResolveStoredKeyForEndpointAsync(baseUrl, token);
         var sw = Stopwatch.StartNew();
         var sample = await ChatAsync(baseUrl, model, effectiveKey, "Hello world", targetLangCode, "en", null, token);
         sw.Stop();
@@ -332,11 +332,11 @@ internal static class TranslationService
         return parsed.Text.Trim();
     }
 
-    private static string? ResolveStoredKeyForEndpoint(string? baseUrl)
+    private static async Task<string?> ResolveStoredKeyForEndpointAsync(string? baseUrl, CancellationToken ct)
     {
         var matched = TranslationProviderCatalog.MatchByBaseUrl(baseUrl);
         if (!matched.IsCustom && !matched.RequiresKey && !matched.IsAccountOAuth) return null;
-        return ApiKey;
+        return await GetApiKeyAsync(ct).ConfigureAwait(false);
     }
 
     private static bool ShouldUseOAuthAccountTransport(string? baseUrl, string? storedKey) =>
@@ -348,6 +348,20 @@ internal static class TranslationService
         foreach (var (name, value) in headers)
             request.Headers.TryAddWithoutValidation(name, value);
     }
+
+    public static bool TryGetCachedApiKey(out string? value)
+    {
+        if (secretStore is not null && secretStore.TryGetCached(KeySlot, out value))
+            return true;
+        value = null;
+        return false;
+    }
+
+    public static Task<string?> GetApiKeyAsync(CancellationToken ct = default) =>
+        secretStore is not null ? secretStore.GetAsync(KeySlot, ct) : Task.FromResult<string?>(null);
+
+    public static Task SetApiKeyAsync(string? value, CancellationToken ct = default) =>
+        secretStore is not null ? secretStore.SetAsync(KeySlot, value, ct) : Task.CompletedTask;
 
     public static string? ApiKey
     {

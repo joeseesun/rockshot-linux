@@ -20,6 +20,9 @@ internal sealed class ClipLibrary
     private readonly Func<RockshotConfig> configAccessor;
     private readonly LinuxClipboardBackend backend;
     private readonly SemaphoreSlim ocrGate = new(1, 1);
+    private readonly object snapshotLock = new();
+    private int storeVersion;
+    private (int Version, bool IncludeCaptures, IReadOnlyList<FeedItem> Feed, IReadOnlyList<string> Tags)? cachedSnapshot;
 
     public event Action? Changed;
 
@@ -29,6 +32,53 @@ internal sealed class ClipLibrary
         this.payloads = payloads;
         this.configAccessor = configAccessor;
         this.backend = backend;
+        this.store.Changed += InvalidateSnapshot;
+    }
+
+    private void InvalidateSnapshot()
+    {
+        Interlocked.Increment(ref storeVersion);
+        lock (snapshotLock)
+            cachedSnapshot = null;
+    }
+
+    private (IReadOnlyList<FeedItem> Feed, IReadOnlyList<string> Tags) GetOrBuildSnapshot()
+    {
+        var includeCaptures = configAccessor().Clipboard.IncludeCaptures;
+        var versionBefore = Volatile.Read(ref storeVersion);
+        lock (snapshotLock)
+        {
+            if (cachedSnapshot is { } hit && hit.Version == versionBefore && hit.IncludeCaptures == includeCaptures)
+                return (hit.Feed, hit.Tags);
+        }
+
+        var clips = store.AllClips();
+        var captureTags = store.CaptureTags();
+        var captures = includeCaptures ? store.AllCaptures() : [];
+        var favoriteCaptureIds = includeCaptures ? store.FavoriteCaptureIds() : new HashSet<Guid>();
+        var captureTexts = includeCaptures ? store.CaptureTexts() : new Dictionary<Guid, string>();
+
+        var built = FeedBuilder.Build(
+            clips,
+            captures,
+            favoriteCaptureIds,
+            captureTexts,
+            includeCaptures,
+            captureTags);
+
+        var tags = clips
+            .SelectMany(c => c.Tags)
+            .Concat(captureTags.Values.SelectMany(t => t))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(t => t, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        lock (snapshotLock)
+        {
+            if (Volatile.Read(ref storeVersion) == versionBefore)
+                cachedSnapshot = (versionBefore, includeCaptures, built, tags);
+        }
+        return (built, tags);
     }
 
     public LibraryStore Store => store;
@@ -87,25 +137,12 @@ internal sealed class ClipLibrary
 
     public IReadOnlyList<FeedItem> QueryFeed(FeedCategory category = FeedCategory.All, string? search = null, string? tag = null)
     {
-        var cfg = configAccessor();
-        var built = FeedBuilder.Build(
-            store.AllClips(),
-            store.AllCaptures(),
-            store.FavoriteCaptureIds(),
-            store.CaptureTexts(),
-            cfg.Clipboard.IncludeCaptures,
-            store.CaptureTags());
+        var (built, _) = GetOrBuildSnapshot();
         var filter = new FeedFilter(category, tag, null, search ?? "");
         return FeedBuilder.Filter(built, filter, FeedCategories.Memberships);
     }
 
-    public IReadOnlyList<string> AllTags() =>
-        store.AllClips()
-            .SelectMany(c => c.Tags)
-            .Concat(store.CaptureTags().Values.SelectMany(t => t))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(t => t, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+    public IReadOnlyList<string> AllTags() => GetOrBuildSnapshot().Tags;
 
     public IReadOnlyList<FeedItem> RecentImages(int limit = 40) =>
         QueryFeed(FeedCategory.Image).Take(limit).ToList();
@@ -258,7 +295,11 @@ internal sealed class ClipLibrary
         Changed?.Invoke();
     }
 
-    public void NotifyFileChanged(string path) => Changed?.Invoke();
+    public void NotifyFileChanged(string path)
+    {
+        InvalidateSnapshot();
+        Changed?.Invoke();
+    }
 
     public void Prune()
     {

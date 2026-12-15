@@ -524,8 +524,16 @@ internal sealed class SettingsWindow : Window
 
         var baseUrlBox = TextField(tr.EndpointBaseUrl, v => { tr.EndpointBaseUrl = v; services.SaveConfig(); });
         var modelBox = TextField(tr.EndpointModel, v => { tr.EndpointModel = v; services.SaveConfig(); });
-        var apiKeyBox = new TextBox { PasswordChar = '•', Watermark = L10n.T("settings.tr.apiKeyLinuxHint"), Text = TranslationService.ApiKey ?? "", Width = 280 };
-        apiKeyBox.LostFocus += (_, _) => TranslationService.ApiKey = apiKeyBox.Text;
+        var initialApiKey = TranslationService.TryGetCachedApiKey(out var cachedApiKey) ? (cachedApiKey ?? "") : "";
+        var apiKeyEdited = false;
+        var apiKeyBox = new TextBox { PasswordChar = '•', Watermark = L10n.T("settings.tr.apiKeyLinuxHint"), Text = initialApiKey, Width = 280 };
+        apiKeyBox.KeyDown += (_, _) => apiKeyEdited = true;
+        apiKeyBox.LostFocus += (_, _) =>
+        {
+            apiKeyEdited = true;
+            var val = apiKeyBox.Text;
+            _ = TranslationService.SetApiKeyAsync(val);
+        };
 
         var probeBtn = UiKit.ActionButton(L10n.T("settings.tr.probeButton"), async () =>
         {
@@ -550,7 +558,9 @@ internal sealed class SettingsWindow : Window
                     var done = await TranslationOAuthService.SignInWithBrowserAsync(flow);
                     if (done.IsSuccess && !string.IsNullOrEmpty(done.StoredValue))
                     {
-                        TranslationService.ApiKey = done.StoredValue;
+                        apiKeyEdited = true;
+                        apiKeyBox.Text = done.StoredValue;
+                        await TranslationService.SetApiKeyAsync(done.StoredValue);
                         tr.SelectedEngine = "endpoint";
                         services.SaveConfig();
                         probeResult.Text = string.Format(L10n.T("settings.tr.oauthConnected"), label);
@@ -578,8 +588,18 @@ internal sealed class SettingsWindow : Window
             s => { cl.Provider = s; services.SaveConfig(); },
             width: 200);
 
-        var cloudSecretBox = new TextBox { PasswordChar = '•', Watermark = L10n.T("settings.cloud.secretWatermark"), Text = services.Secrets.Get(CloudShareService.SecretSlot) ?? "", Width = 280 };
-        cloudSecretBox.LostFocus += (_, _) => services.Secrets.Set(CloudShareService.SecretSlot, cloudSecretBox.Text);
+        var initialCloudSecret = services.Secrets.TryGetCached(CloudShareService.SecretSlot, out var cachedCloudSecret) ? (cachedCloudSecret ?? "") : "";
+        var cloudSecretEdited = false;
+        var cloudSecretBox = new TextBox { PasswordChar = '•', Watermark = L10n.T("settings.cloud.secretWatermark"), Text = initialCloudSecret, Width = 280 };
+        cloudSecretBox.KeyDown += (_, _) => cloudSecretEdited = true;
+        cloudSecretBox.LostFocus += (_, _) =>
+        {
+            cloudSecretEdited = true;
+            var val = cloudSecretBox.Text;
+            _ = services.Secrets.SetAsync(CloudShareService.SecretSlot, val);
+        };
+
+        _ = LoadTranslatePageSecretsAsync(apiKeyBox, () => apiKeyEdited, cloudSecretBox, () => cloudSecretEdited);
 
         return PageStack(L10n.T("settings.page.translateCloud"),
             UiKit.Card(new StackPanel
@@ -612,6 +632,27 @@ internal sealed class SettingsWindow : Window
                     Row(L10n.T("settings.cloud.secretToken"), cloudSecretBox),
                 },
             }));
+    }
+
+    private async Task LoadTranslatePageSecretsAsync(
+        TextBox apiKeyBox,
+        Func<bool> isApiKeyEdited,
+        TextBox cloudSecretBox,
+        Func<bool> isCloudSecretEdited)
+    {
+        try
+        {
+            var apiTask = TranslationService.GetApiKeyAsync();
+            var cloudTask = services.Secrets.GetAsync(CloudShareService.SecretSlot);
+            await Task.WhenAll(apiTask, cloudTask);
+            var apiVal = await apiTask ?? "";
+            var cloudVal = await cloudTask ?? "";
+            if (!isApiKeyEdited())
+                apiKeyBox.Text = apiVal;
+            if (!isCloudSecretEdited())
+                cloudSecretBox.Text = cloudVal;
+        }
+        catch { }
     }
 
     private Control BuildAboutPage()

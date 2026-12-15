@@ -41,7 +41,7 @@ internal static class TranslationOAuthService
         try
         {
             var boundPort = ((IPEndPoint)listener.LocalEndpoint).Port;
-            var hostId = flow == TranslationOAuthFlow.ChatGptAccount ? GetOrCreateAgentHostId() : null;
+            var hostId = flow == TranslationOAuthFlow.ChatGptAccount ? await GetOrCreateAgentHostIdAsync(cancellationToken) : null;
             var session = TranslationOAuthProtocol.CreateSession(flow, boundPort, hostId);
             Log.Info($"Starting OAuth browser sign-in flow={flow} port={boundPort}");
             LinuxSystemIntegration.OpenUrl(session.AuthorizeUrl);
@@ -77,7 +77,7 @@ internal static class TranslationOAuthService
         await RefreshLock.WaitAsync(cancellationToken);
         try
         {
-            if (TranslationOAuthProtocol.TryDecodeCredentials(TranslationService.ApiKey) is { } latest
+            if (TranslationOAuthProtocol.TryDecodeCredentials(await TranslationService.GetApiKeyAsync(cancellationToken)) is { } latest
                 && latest.Kind == credentials.Kind && !TranslationOAuthProtocol.NeedsRefresh(latest))
                 return latest;
 
@@ -90,7 +90,7 @@ internal static class TranslationOAuthService
 
             var refreshed = TranslationOAuthProtocol.ParseRefreshResponse(credentials, body)
                 ?? throw new InvalidOperationException(L10n.T("translate.oauthExpired"));
-            TranslationService.ApiKey = TranslationOAuthProtocol.EncodeCredentials(refreshed);
+            await TranslationService.SetApiKeyAsync(TranslationOAuthProtocol.EncodeCredentials(refreshed), cancellationToken);
             return refreshed;
         }
         finally
@@ -171,13 +171,14 @@ internal static class TranslationOAuthService
         _ => new InvalidOperationException(!string.IsNullOrWhiteSpace(detail) ? detail : L10n.T("translate.oauthIncomplete")),
     };
 
-    private static string GetOrCreateAgentHostId()
+    private static async Task<string> GetOrCreateAgentHostIdAsync(CancellationToken ct)
     {
-        var existing = secretStore?.Get(HostIdSlot);
+        var existing = secretStore is not null ? await secretStore.GetAsync(HostIdSlot, ct) : null;
         if (!string.IsNullOrWhiteSpace(existing) && existing.StartsWith("urn:uuid:", StringComparison.Ordinal))
             return existing;
         var generated = fallbackHostId ??= $"urn:uuid:{Guid.NewGuid():D}";
-        secretStore?.Set(HostIdSlot, generated);
+        if (secretStore is not null)
+            await secretStore.SetAsync(HostIdSlot, generated, ct);
         return generated;
     }
 }

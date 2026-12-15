@@ -343,7 +343,7 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
 
     private async Task RunFastCopyOcrAsync(CapturedShot shot)
     {
-        var qr = LinuxOcrEngine.DecodeQr(shot.Image);
+        var qr = await LinuxOcrEngine.DecodeQrAsync(shot.Image);
         if (!string.IsNullOrWhiteSpace(qr))
         {
             CopyOcrText(qr);
@@ -422,7 +422,7 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
     {
         try
         {
-            var qr = LinuxOcrEngine.DecodeQr(shot.Image);
+            var qr = await LinuxOcrEngine.DecodeQrAsync(shot.Image);
             if (!string.IsNullOrWhiteSpace(qr))
             {
                 if (autoCopy) CopyOcrText(qr);

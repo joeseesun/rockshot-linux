@@ -1,9 +1,10 @@
 /**
  * [INPUT]: 依赖 ProcessRunner、System.Text.Json
- * [OUTPUT]: LinuxSecretStore（Get/Set/Delete，优先 freedesktop secret-tool，回退 0600 本地密钥文件）
- * [POS]: Linux 凭据存储层，承载翻译 API Key、OAuth 令牌（oauth:<base64>）与云分享密钥，与 config.toml 隔离。
+ * [OUTPUT]: LinuxSecretStore（GetAsync/SetAsync/DeleteAsync/TryGetCached/Get/Set/Delete，优先 freedesktop secret-tool，带内存槽位缓存与 0600 本地密钥文件回退）
+ * [POS]: Linux 凭据存储层，承载翻译 API Key、OAuth 令牌（oauth:<base64>）与云分享密钥，异步执行避免 secret-tool 阻塞 UI 线程。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 
@@ -13,60 +14,113 @@ public sealed class LinuxSecretStore
 {
     private readonly string fallbackFile;
     private readonly object gate = new();
+    private readonly ConcurrentDictionary<string, string?> slotCache = new(StringComparer.Ordinal);
 
     public LinuxSecretStore(string dataDir)
     {
         fallbackFile = Path.Combine(dataDir, "secrets.json");
     }
 
-    public string? Get(string slot)
+    public bool TryGetCached(string slot, out string? value) =>
+        slotCache.TryGetValue(slot, out value);
+
+    public async Task<string?> GetAsync(string slot, CancellationToken ct = default)
     {
+        if (slotCache.TryGetValue(slot, out var cached))
+            return cached;
+
         if (OperatingSystem.IsLinux() && ProcessRunner.Has("secret-tool"))
         {
-            var val = ProcessRunner.TryRunText("secret-tool", ["lookup", "application", "ai.qiaomu.rockshot", "slot", slot], 2000);
-            if (!string.IsNullOrEmpty(val)) return val.TrimEnd('\r', '\n');
+            var res = await ProcessRunner.RunAsync(
+                "secret-tool",
+                ["lookup", "application", "ai.qiaomu.rockshot", "slot", slot],
+                timeoutMs: 2000,
+                ct: ct).ConfigureAwait(false);
+            if (res.ExitCode == 0 && !string.IsNullOrEmpty(res.StdOut))
+            {
+                var trimmed = res.StdOut.TrimEnd('\r', '\n');
+                slotCache[slot] = trimmed;
+                return trimmed;
+            }
         }
-        lock (gate)
+
+        return await Task.Run(() =>
         {
-            var map = ReadFallback();
-            return map.TryGetValue(slot, out var v) ? v : null;
-        }
+            lock (gate)
+            {
+                var map = ReadFallback();
+                var found = map.TryGetValue(slot, out var v) ? v : null;
+                slotCache[slot] = found;
+                return found;
+            }
+        }, ct).ConfigureAwait(false);
     }
 
-    public void Set(string slot, string? value)
+    public async Task SetAsync(string slot, string? value, CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(value))
         {
-            Delete(slot);
+            await DeleteAsync(slot, ct).ConfigureAwait(false);
             return;
         }
+
+        slotCache[slot] = value;
+
         if (OperatingSystem.IsLinux() && ProcessRunner.Has("secret-tool"))
         {
-            var r = ProcessRunner.RunAsync(
+            var r = await ProcessRunner.RunAsync(
                 "secret-tool",
                 ["store", "--label", $"Rockshot ({slot})", "application", "ai.qiaomu.rockshot", "slot", slot],
                 timeoutMs: 2500,
-                stdinBytes: Encoding.UTF8.GetBytes(value)).GetAwaiter().GetResult();
+                stdinBytes: Encoding.UTF8.GetBytes(value),
+                ct: ct).ConfigureAwait(false);
             if (r.ExitCode == 0) return;
         }
-        lock (gate)
+
+        await Task.Run(() =>
         {
-            var map = ReadFallback();
-            map[slot] = value;
-            WriteFallback(map);
-        }
+            lock (gate)
+            {
+                var map = ReadFallback();
+                map[slot] = value;
+                WriteFallback(map);
+            }
+        }, ct).ConfigureAwait(false);
     }
 
-    public void Delete(string slot)
+    public async Task DeleteAsync(string slot, CancellationToken ct = default)
     {
+        slotCache[slot] = null;
+
         if (OperatingSystem.IsLinux() && ProcessRunner.Has("secret-tool"))
-            _ = ProcessRunner.TryRunText("secret-tool", ["clear", "application", "ai.qiaomu.rockshot", "slot", slot], 2000);
-        lock (gate)
         {
-            var map = ReadFallback();
-            if (map.Remove(slot)) WriteFallback(map);
+            _ = await ProcessRunner.RunAsync(
+                "secret-tool",
+                ["clear", "application", "ai.qiaomu.rockshot", "slot", slot],
+                timeoutMs: 2000,
+                ct: ct).ConfigureAwait(false);
         }
+
+        await Task.Run(() =>
+        {
+            lock (gate)
+            {
+                var map = ReadFallback();
+                if (map.Remove(slot)) WriteFallback(map);
+            }
+        }, ct).ConfigureAwait(false);
     }
+
+    public string? Get(string slot) =>
+        slotCache.TryGetValue(slot, out var cached)
+            ? cached
+            : Task.Run(() => GetAsync(slot)).GetAwaiter().GetResult();
+
+    public void Set(string slot, string? value) =>
+        Task.Run(() => SetAsync(slot, value)).GetAwaiter().GetResult();
+
+    public void Delete(string slot) =>
+        Task.Run(() => DeleteAsync(slot)).GetAwaiter().GetResult();
 
     private Dictionary<string, string> ReadFallback()
     {

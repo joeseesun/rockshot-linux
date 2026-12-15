@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 libX11.so.6 P/Invoke（仅 Linux X11 会话调用）、Rockshot.Core.Config.ShortcutAction、Rockshot.Core.Input.HotkeyGesture
  * [OUTPUT]: LinuxHotkeyService（Apply、Triggered、SupportsNativeGrab、Dispose）
- * [POS]: Linux 全局快捷键后端。X11 下直接通过 XGrabKey + 独立事件线程实现毫秒级无轮询全局热键；
+ * [POS]: Linux 全局快捷键后端。X11 下串行化同一 Display* 的全部 Xlib 调用，并为 XGrabKey 安装非致命 XSetErrorHandler 拦截 BadAccess 冲突而不触发 exit(1)；
  *        Wayland 下平滑降级，不报错崩溃，引导设置页展示系统 CLI 绑定命令。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -14,6 +14,12 @@ namespace Rockshot.Linux;
 
 public sealed class LinuxHotkeyService : IDisposable
 {
+    private static readonly uint[] ExtraMasks = [0u, 2u, 16u, 18u];
+    private static readonly object XErrorLock = new();
+    private static readonly XErrorHandler NonFatalErrorHandler = OnXError;
+    private static IntPtr guardedDisplay;
+    private static int capturedErrorCode;
+
     private readonly DisplayCapabilities caps;
     private readonly Dictionary<(int Keycode, uint Mask), ShortcutAction> bindings = new();
     private readonly object gate = new();
@@ -39,37 +45,64 @@ public sealed class LinuxHotkeyService : IDisposable
 
         lock (gate)
         {
-            EnsureDisplay();
+            if (disposed) return conflicts;
+            EnsureDisplayLocked();
             if (display == IntPtr.Zero) return conflicts;
 
-            UngrabAllLocked();
-            bindings.Clear();
-
-            foreach (var (action, text) in shortcuts)
+            lock (XErrorLock)
             {
-                if (string.IsNullOrWhiteSpace(text)) continue;
-                var gesture = HotkeyGesture.Parse(text);
-                if (gesture is null) continue;
-                var keysym = ToXKeysym(gesture.Key);
-                if (keysym == 0) { conflicts.Add(action); continue; }
-                var keycode = XKeysymToKeycode(display, keysym);
-                if (keycode == 0) { conflicts.Add(action); continue; }
-                var mask = ToXMask(gesture.Modifiers);
-
-                // 同时抓取 CapsLock(LockMask=2) 与 NumLock(Mod2Mask=16) 组合，避免开关大小写导致快捷键失灵
-                uint[] extraMasks = [0u, 2u, 16u, 18u];
-                foreach (var extra in extraMasks)
+                guardedDisplay = display;
+                capturedErrorCode = 0;
+                var prevHandler = XSetErrorHandler(NonFatalErrorHandler);
+                try
                 {
-                    XGrabKey(display, keycode, mask | extra, rootWindow, 1, GrabModeAsync, GrabModeAsync);
+                    UngrabAllLocked();
+                    XSync(display, 0);
+                    bindings.Clear();
+
+                    foreach (var (action, text) in shortcuts)
+                    {
+                        if (string.IsNullOrWhiteSpace(text)) continue;
+                        var gesture = HotkeyGesture.Parse(text);
+                        if (gesture is null) continue;
+                        var keysym = ToXKeysym(gesture.Key);
+                        if (keysym == 0) { conflicts.Add(action); continue; }
+                        var keycode = XKeysymToKeycode(display, keysym);
+                        if (keycode == 0) { conflicts.Add(action); continue; }
+                        var mask = ToXMask(gesture.Modifiers);
+
+                        // 同时抓取 CapsLock(LockMask=2) 与 NumLock(Mod2Mask=16) 组合，避免开关大小写导致快捷键失灵
+                        capturedErrorCode = 0;
+                        foreach (var extra in ExtraMasks)
+                        {
+                            XGrabKey(display, keycode, mask | extra, rootWindow, 1, GrabModeAsync, GrabModeAsync);
+                        }
+                        XSync(display, 0);
+
+                        if (capturedErrorCode != 0)
+                        {
+                            foreach (var extra in ExtraMasks)
+                                XUngrabKey(display, keycode, mask | extra, rootWindow);
+                            XSync(display, 0);
+                            Console.Error.WriteLine($"[Rockshot] Hotkey conflict on {action} ({text}): X11 error {capturedErrorCode}");
+                            conflicts.Add(action);
+                            continue;
+                        }
+
+                        bindings[(keycode, mask)] = action;
+                    }
                 }
-                bindings[(keycode, mask)] = action;
+                finally
+                {
+                    guardedDisplay = IntPtr.Zero;
+                    XSetErrorHandler(prevHandler);
+                }
             }
-            XFlush(display);
         }
         return conflicts;
     }
 
-    private void EnsureDisplay()
+    private void EnsureDisplayLocked()
     {
         if (display != IntPtr.Zero) return;
         try
@@ -78,6 +111,7 @@ public sealed class LinuxHotkeyService : IDisposable
             if (display == IntPtr.Zero) return;
             rootWindow = XDefaultRootWindow(display);
             XSelectInput(display, rootWindow, KeyPressMask);
+            XFlush(display);
             running = true;
             eventThread = new Thread(EventLoop) { IsBackground = true, Name = "X11HotkeyLoop" };
             eventThread.Start();
@@ -91,26 +125,33 @@ public sealed class LinuxHotkeyService : IDisposable
     private void EventLoop()
     {
         var ev = new byte[192];
-        while (running && display != IntPtr.Zero)
+        while (running)
         {
+            ShortcutAction matched = default;
+            var found = false;
+            var hasMore = false;
             try
             {
-                if (XPending(display) == 0)
+                lock (gate)
                 {
-                    Thread.Sleep(12);
-                    continue;
+                    if (!running || display == IntPtr.Zero) break;
+                    if (XPending(display) > 0)
+                    {
+                        XNextEvent(display, ev);
+                        hasMore = XPending(display) > 0;
+                        var type = BitConverter.ToInt32(ev, 0);
+                        if (type == KeyPress)
+                        {
+                            // XKeyEvent (64-bit LP64): state @ offset 80, keycode @ offset 84
+                            var state = BitConverter.ToUInt32(ev, 80) & RelevantMask;
+                            var keycode = (int)BitConverter.ToUInt32(ev, 84);
+                            found = bindings.TryGetValue((keycode, state), out matched);
+                        }
+                    }
                 }
-                XNextEvent(display, ev);
-                var type = BitConverter.ToInt32(ev, 0);
-                if (type != KeyPress) continue;
 
-                // XKeyEvent (64-bit LP64): state @ offset 80, keycode @ offset 84
-                var state = BitConverter.ToUInt32(ev, 80) & RelevantMask;
-                var keycode = (int)BitConverter.ToUInt32(ev, 84);
-                ShortcutAction matched;
-                bool found;
-                lock (gate) found = bindings.TryGetValue((keycode, state), out matched);
                 if (found) Triggered?.Invoke(matched);
+                if (!hasMore) Thread.Sleep(12);
             }
             catch
             {
@@ -124,8 +165,7 @@ public sealed class LinuxHotkeyService : IDisposable
         if (display == IntPtr.Zero) return;
         foreach (var (keycode, mask) in bindings.Keys)
         {
-            uint[] extraMasks = [0u, 2u, 16u, 18u];
-            foreach (var extra in extraMasks)
+            foreach (var extra in ExtraMasks)
                 XUngrabKey(display, keycode, mask | extra, rootWindow);
         }
     }
@@ -133,17 +173,40 @@ public sealed class LinuxHotkeyService : IDisposable
     public void Dispose()
     {
         if (disposed) return;
-        disposed = true;
         running = false;
         lock (gate)
         {
-            UngrabAllLocked();
+            if (disposed) return;
+            disposed = true;
             if (display != IntPtr.Zero)
             {
+                lock (XErrorLock)
+                {
+                    guardedDisplay = display;
+                    var prevHandler = XSetErrorHandler(NonFatalErrorHandler);
+                    try
+                    {
+                        UngrabAllLocked();
+                        XSync(display, 0);
+                    }
+                    catch { }
+                    finally
+                    {
+                        guardedDisplay = IntPtr.Zero;
+                        XSetErrorHandler(prevHandler);
+                    }
+                }
                 try { XCloseDisplay(display); } catch { }
                 display = IntPtr.Zero;
             }
         }
+    }
+
+    private static int OnXError(IntPtr errDisplay, ref XErrorEvent ev)
+    {
+        if (errDisplay == guardedDisplay && ev.error_code != 0)
+            capturedErrorCode = ev.error_code;
+        return 0;
     }
 
     private static uint ToXMask(HotkeyModifiers m)
@@ -189,6 +252,21 @@ public sealed class LinuxHotkeyService : IDisposable
     private const uint Mod4Mask = 1u << 6;
     private const uint RelevantMask = ShiftMask | ControlMask | Mod1Mask | Mod4Mask;
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct XErrorEvent
+    {
+        public int type;
+        public IntPtr display;
+        public nuint resourceid;
+        public nuint serial;
+        public byte error_code;
+        public byte request_code;
+        public byte minor_code;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int XErrorHandler(IntPtr display, ref XErrorEvent errorEvent);
+
     [DllImport("libX11.so.6")] private static extern IntPtr XOpenDisplay(IntPtr displayName);
     [DllImport("libX11.so.6")] private static extern int XCloseDisplay(IntPtr display);
     [DllImport("libX11.so.6")] private static extern IntPtr XDefaultRootWindow(IntPtr display);
@@ -199,4 +277,7 @@ public sealed class LinuxHotkeyService : IDisposable
     [DllImport("libX11.so.6")] private static extern int XPending(IntPtr display);
     [DllImport("libX11.so.6")] private static extern int XNextEvent(IntPtr display, [Out] byte[] eventReturn);
     [DllImport("libX11.so.6")] private static extern int XFlush(IntPtr display);
+    [DllImport("libX11.so.6")] private static extern int XSync(IntPtr display, int discard);
+    [DllImport("libX11.so.6")] private static extern IntPtr XSetErrorHandler(XErrorHandler handler);
+    [DllImport("libX11.so.6")] private static extern IntPtr XSetErrorHandler(IntPtr handler);
 }

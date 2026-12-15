@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 SkiaSharp、Avalonia、Rockshot.Core.Capture.SelectionOverlayMath、Rockshot.Linux.WindowRectInfo
- * [OUTPUT]: SelectionResult、SelectionOverlay（冻结全屏选区窗口：双对比十字引导线、8x 放大镜、窗口吸附、C/X/Space/T 快捷键）
+ * [OUTPUT]: SelectionResult、SelectionOverlay（冻结全屏选区窗口：双对比十字引导线、8x 放大镜、窗口吸附、异步重冻、CancelSelection、C/X/Space/T 快捷键）
  * [POS]: 遵循 CROSS_PLATFORM.md 第 8 节「选区光标与放大镜视觉契约」：无色相中心框、±18dip 呼吸间隙与双对比准星。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -28,8 +28,8 @@ internal sealed class SelectionOverlay : Window
     private readonly bool colorPickerOnly;
     private readonly Action<string> onCopyColor;
     private readonly IReadOnlyList<CaptureShortcutTip> shortcutTips;
-    private readonly Func<(SKBitmap Bitmap, IReadOnlyList<WindowRectInfo> Windows)?>? onRefreeze;
-    private readonly TaskCompletionSource<SelectionResult?> tcs = new();
+    private readonly Func<Task<(SKBitmap Bitmap, IReadOnlyList<WindowRectInfo> Windows)?>>? onRefreeze;
+    private readonly TaskCompletionSource<SelectionResult?> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly OverlayCanvas canvas;
     private bool refreezing;
     private bool completed;
@@ -42,7 +42,7 @@ internal sealed class SelectionOverlay : Window
         bool colorPickerOnly,
         Action<string> onCopyColor,
         IReadOnlyList<CaptureShortcutTip>? shortcutTips = null,
-        Func<(SKBitmap Bitmap, IReadOnlyList<WindowRectInfo> Windows)?>? onRefreeze = null)
+        Func<Task<(SKBitmap Bitmap, IReadOnlyList<WindowRectInfo> Windows)?>>? onRefreeze = null)
     {
         this.frozen = frozen;
         this.frozenAvalonia = SkiaAvaloniaBridge.ToAvaloniaBitmap(frozen);
@@ -81,6 +81,12 @@ internal sealed class SelectionOverlay : Window
         Show();
         Activate();
         return tcs.Task;
+    }
+
+    public void CancelSelection()
+    {
+        tcs.TrySetResult(null);
+        Close();
     }
 
     public void CompleteForTest(SKRectI rect)
@@ -149,7 +155,7 @@ internal sealed class SelectionOverlay : Window
         {
             Opacity = 0;
             await Task.Delay(120);
-            var next = onRefreeze();
+            var next = await onRefreeze();
             if (next is { Bitmap: not null } captured)
             {
                 var oldOwned = refrozenOwned;

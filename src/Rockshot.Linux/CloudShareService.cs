@@ -36,7 +36,7 @@ public sealed class CloudShareService
         var bytes = await File.ReadAllBytesAsync(filePath, ct);
         var fileName = Path.GetFileName(filePath);
         var contentType = MimeFor(fileName);
-        var secret = secrets.Get(SecretSlot) ?? "";
+        var secret = await secrets.GetAsync(SecretSlot, ct).ConfigureAwait(false) ?? "";
 
         try
         {
