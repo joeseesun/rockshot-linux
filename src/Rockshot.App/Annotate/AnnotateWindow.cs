@@ -144,7 +144,7 @@ internal sealed partial class AnnotateWindow : Window
         inspectorPanel = new Border
         {
             Width = 260,
-            IsVisible = ShowSidebarOnOpen?.Invoke() ?? false,
+            IsVisible = ShowSidebarOnOpen?.Invoke() ?? true,
             Background = Palette.BSidebarBg,
             BorderBrush = Palette.BStroke,
             BorderThickness = new Thickness(1, 0, 0, 0),
