@@ -134,6 +134,20 @@ internal sealed class AppController : IQuickAccessActions, IDisposable
             services.Config.Annotate.WatermarkText = text;
             services.SaveConfig();
         };
+        AnnotateWindow.LastSolidColor = () => services.Config.Annotate.LastSolidColor;
+        AnnotateWindow.LastSolidColorUsed = hex =>
+        {
+            if (string.Equals(hex, services.Config.Annotate.LastSolidColor, StringComparison.OrdinalIgnoreCase)) return;
+            services.Config.Annotate.LastSolidColor = hex;
+            services.SaveConfig();
+        };
+        AnnotateWindow.ShowSidebarOnOpen = () => services.Config.Annotate.ShowSidebarOnOpen;
+        AnnotateWindow.ShowSidebarOnOpenChanged = show =>
+        {
+            if (services.Config.Annotate.ShowSidebarOnOpen == show) return;
+            services.Config.Annotate.ShowSidebarOnOpen = show;
+            services.SaveConfig();
+        };
         AnnotateWindow.CopyBitmap = bmp =>
         {
             services.ClipboardMonitor.SuppressSelfWrite();

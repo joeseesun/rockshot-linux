@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖 Avalonia、SkiaSharp、Annotate/AnnotateDocument & AnnotateRenderer & MockupWindow、Rockshot.Core（Privacy/Annotate/Media）、Rockshot.Linux（OcrEngine/ImageCodec/ClipboardBackend）
- * [OUTPUT]: AnnotateWindow（全功能标注编辑器：全套工具与单字母快捷键、富文字与开源中文字体、原位改字、自动敏感信息打码、图像调整、背景美化、旋转翻转、复制/保存/云分享/Mockup）
+ * [INPUT]: 依赖 Avalonia、SkiaSharp、Annotate/AnnotateDocument & AnnotateRenderer & MockupWindow、Rockshot.Core（Privacy/Annotate/Media/Capture）、Rockshot.Linux（OcrEngine/ImageCodec/ClipboardBackend）
+ * [OUTPUT]: AnnotateWindow（全功能标注编辑器：自适应紧凑窗体、可折叠侧边属性栏与非白色纯色记忆、全套工具与单字母快捷键、富文字与开源中文字体、原位改字、自动敏感信息打码、图像调整、背景美化、旋转翻转、复制/保存/云分享/Mockup）
  * [POS]: 标注编辑主窗口。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -33,6 +33,10 @@ internal sealed class AnnotateWindow : Window
     public static Action<SKBitmap>? CopyBitmap { get; set; }
     public static Action<string>? ShareFile { get; set; }
     public static ClipLibrary? Library { get; set; }
+    public static Func<string>? LastSolidColor { get; set; }
+    public static Action<string>? LastSolidColorUsed { get; set; }
+    public static Func<bool>? ShowSidebarOnOpen { get; set; }
+    public static Action<bool>? ShowSidebarOnOpenChanged { get; set; }
 
     private static readonly SKColor[] Swatches =
     [
@@ -46,6 +50,7 @@ internal sealed class AnnotateWindow : Window
     private readonly Border canvasFrame;
     private readonly TextBlock statusLabel;
     private readonly StackPanel rightInspector;
+    private readonly Border inspectorPanel;
     private string? backingPath;
 
     private AnnotateTool activeTool = AnnotateTool.Rectangle;
@@ -70,15 +75,24 @@ internal sealed class AnnotateWindow : Window
 
     public AnnotateWindow(SKBitmap bitmap, string? filePath, AnnotateTool initialTool = AnnotateTool.Rectangle)
     {
-        doc = new AnnotateDocument(bitmap);
+        doc = new AnnotateDocument(bitmap)
+        {
+            Background = new BackgroundStyle(
+                SolidHex: BackdropStudioMath.NormalizeRememberedBackdropHex(LastSolidColor?.Invoke(), "#1E293B")),
+        };
         backingPath = filePath;
         activeTool = initialTool;
 
         Title = filePath is not null ? $"Rockshot — {Path.GetFileName(filePath)}" : "Rockshot Annotate";
-        Width = 1140;
-        Height = 760;
-        MinWidth = 860;
-        MinHeight = 560;
+        var (prefW, prefH) = BackdropStudioMath.PreferredEditorWindowSize(
+            bitmap.Width,
+            bitmap.Height,
+            1440,
+            900);
+        Width = prefW;
+        Height = prefH;
+        MinWidth = 720;
+        MinHeight = 480;
         Background = Palette.BWindowBg;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
@@ -109,9 +123,10 @@ internal sealed class AnnotateWindow : Window
         };
         DockPanel.SetDock(bottomBar, Dock.Bottom);
 
-        var inspectorPanel = new Border
+        inspectorPanel = new Border
         {
             Width = 260,
+            IsVisible = ShowSidebarOnOpen?.Invoke() ?? false,
             Background = Palette.BSidebarBg,
             BorderBrush = Palette.BStroke,
             BorderThickness = new Thickness(1, 0, 0, 0),
@@ -205,6 +220,11 @@ internal sealed class AnnotateWindow : Window
             {
                 UiKit.IconButton(Icons.Undo, "Undo (Ctrl+Z)", () => { if (doc.Undo()) RefreshCanvas(); }, size: 28),
                 UiKit.IconButton(Icons.Redo, "Redo (Ctrl+Y)", () => { if (doc.Redo()) RefreshCanvas(); }, size: 28),
+                UiKit.ActionButton("Sidebar", () =>
+                {
+                    inspectorPanel.IsVisible = !inspectorPanel.IsVisible;
+                    ShowSidebarOnOpenChanged?.Invoke(inspectorPanel.IsVisible);
+                }, height: 28),
                 UiKit.ActionButton("Auto Redact", () => _ = AutoRedactSensitiveAsync(), height: 28),
                 UiKit.ActionButton("Watermark", AddWatermark, height: 28),
                 UiKit.ActionButton("3D Mockup", () => MockupWindow.Open(RenderExport()), height: 28),
@@ -468,7 +488,9 @@ internal sealed class AnnotateWindow : Window
                 };
                 sw.Click += (_, _) =>
                 {
-                    doc.Commit(() => doc.Background = doc.Background with { Enabled = true, SourceKind = BackdropSourceKind.Solid, SolidHex = h });
+                    var normalized = BackdropStudioMath.NormalizeRememberedBackdropHex(h);
+                    LastSolidColorUsed?.Invoke(normalized);
+                    doc.Commit(() => doc.Background = doc.Background with { Enabled = true, SourceKind = BackdropSourceKind.Solid, SolidHex = normalized });
                     RebuildInspector();
                     RefreshCanvas();
                 };

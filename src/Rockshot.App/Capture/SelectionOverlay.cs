@@ -270,9 +270,35 @@ internal sealed class SelectionOverlay : Window
             else
             {
                 hoveredPill = HitTestModePill(pt);
-                owner.Cursor = hoveredPill != ModePillAction.None
-                    ? new Cursor(StandardCursorType.Hand)
-                    : new Cursor(StandardCursorType.Cross);
+                if (hoveredPill != ModePillAction.None)
+                {
+                    owner.Cursor = new Cursor(StandardCursorType.Hand);
+                }
+                else
+                {
+                    Rect? activeRect = HasSelection
+                        ? new Rect(
+                            Math.Min(dragStart.X, dragEnd.X),
+                            Math.Min(dragStart.Y, dragEnd.Y),
+                            Math.Abs(dragEnd.X - dragStart.X),
+                            Math.Abs(dragEnd.Y - dragStart.Y))
+                        : hoveredWindow;
+                    var zone = activeRect is { Width: > 1, Height: > 1 } ar
+                        ? SelectionOverlayMath.HitTestResizeZone(ar.X, ar.Y, ar.Width, ar.Height, pt.X, pt.Y)
+                        : SelectionResizeZone.None;
+                    owner.Cursor = zone switch
+                    {
+                        SelectionResizeZone.TopLeft => new Cursor(StandardCursorType.TopLeftCorner),
+                        SelectionResizeZone.TopRight => new Cursor(StandardCursorType.TopRightCorner),
+                        SelectionResizeZone.BottomLeft => new Cursor(StandardCursorType.BottomLeftCorner),
+                        SelectionResizeZone.BottomRight => new Cursor(StandardCursorType.BottomRightCorner),
+                        SelectionResizeZone.Top => new Cursor(StandardCursorType.TopSide),
+                        SelectionResizeZone.Bottom => new Cursor(StandardCursorType.BottomSide),
+                        SelectionResizeZone.Left => new Cursor(StandardCursorType.LeftSide),
+                        SelectionResizeZone.Right => new Cursor(StandardCursorType.RightSide),
+                        _ => new Cursor(StandardCursorType.Cross),
+                    };
+                }
                 UpdateHoveredWindow(pt);
             }
             cursorPos = pt;
