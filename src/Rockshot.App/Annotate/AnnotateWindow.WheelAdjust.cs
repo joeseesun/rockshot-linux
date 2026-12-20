@@ -336,6 +336,7 @@ internal sealed partial class AnnotateWindow
                 return;
         }
 
+        SavePersistedToolDefaults();
         RefreshCanvas();
     }
 
@@ -421,6 +422,7 @@ internal sealed partial class AnnotateWindow
                 break;
             }
         }
+        SavePersistedToolDefaults();
     }
 
     private void ShowWheelHud(string key, string valueText, double? dotDiameter = null, SKColor? dotColor = null)

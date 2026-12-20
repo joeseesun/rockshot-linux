@@ -38,6 +38,8 @@ internal sealed partial class AnnotateWindow : Window
     public static Func<bool>? ShowSidebarOnOpen { get; set; }
     public static Action<bool>? ShowSidebarOnOpenChanged { get; set; }
     public static Func<bool>? ScrollWheelAdjustEnabled { get; set; }
+    public static Func<RockshotConfig.AnnotateSection>? ToolDefaults { get; set; }
+    public static Action<RockshotConfig.AnnotateSection>? ToolDefaultsChanged { get; set; }
 
     private static readonly SKColor[] Swatches =
     [
@@ -90,6 +92,57 @@ internal sealed partial class AnnotateWindow : Window
 
     public AnnotateDocument Document => doc;
 
+    private void LoadPersistedToolDefaults()
+    {
+        if (ToolDefaults?.Invoke() is not { } d) return;
+        activeStrokeWidth = (float)Math.Clamp(d.StrokeWidth, 1, 20);
+        if (SKColor.TryParse(d.Color, out var c)) activeColor = c;
+        if (Enum.TryParse<StrokePattern>(d.DashStyle, ignoreCase: true, out var pat)) activePattern = pat;
+        activeRectCornerRadius = (float)Math.Clamp(d.CornerRadius, 0, 80);
+        activeFilledCornerRadius = (float)Math.Clamp(d.CornerRadius, 0, 80);
+        activeBlurIntensity = Math.Clamp(d.BlurIntensity, 1, 40);
+        activeFontSize = (float)Math.Clamp(d.FontSize, 8, 144);
+        activeRedact = d.BlurStyle.ToLowerInvariant() switch
+        {
+            "gaussian" or "blur" => RedactStyle.Blur,
+            "skeleton" => RedactStyle.Skeleton,
+            "solid" => RedactStyle.Solid,
+            _ => RedactStyle.Mosaic,
+        };
+        activeCurve = d.ArrowPathStyle.ToLowerInvariant() switch
+        {
+            "curvedleft" or "left" => ArrowCurve.Left,
+            "curvedright" or "right" => ArrowCurve.Right,
+            _ => ArrowCurve.Straight,
+        };
+    }
+
+    private void SavePersistedToolDefaults()
+    {
+        if (ToolDefaultsChanged is null) return;
+        var section = ToolDefaults?.Invoke() ?? new RockshotConfig.AnnotateSection();
+        section.StrokeWidth = Math.Clamp(activeStrokeWidth, 1, 20);
+        section.Color = $"#{activeColor.Red:X2}{activeColor.Green:X2}{activeColor.Blue:X2}";
+        section.DashStyle = activePattern.ToString().ToLowerInvariant();
+        section.CornerRadius = Math.Clamp(activeRectCornerRadius, 0, 80);
+        section.BlurIntensity = Math.Clamp(activeBlurIntensity, 1, 40);
+        section.FontSize = Math.Clamp(activeFontSize, 8, 144);
+        section.BlurStyle = activeRedact switch
+        {
+            RedactStyle.Blur => "gaussian",
+            RedactStyle.Skeleton => "skeleton",
+            RedactStyle.Solid => "solid",
+            _ => "pixelated",
+        };
+        section.ArrowPathStyle = activeCurve switch
+        {
+            ArrowCurve.Left => "curvedLeft",
+            ArrowCurve.Right => "curvedRight",
+            _ => "straight",
+        };
+        ToolDefaultsChanged(section);
+    }
+
     public AnnotateWindow(SKBitmap bitmap, string? filePath, AnnotateTool initialTool = AnnotateTool.Rectangle)
     {
         doc = new AnnotateDocument(bitmap)
@@ -99,6 +152,7 @@ internal sealed partial class AnnotateWindow : Window
         };
         backingPath = filePath;
         activeTool = initialTool;
+        LoadPersistedToolDefaults();
 
         Title = filePath is not null ? $"Rockshot — {Path.GetFileName(filePath)}" : "Rockshot Annotate";
         var (prefW, prefH) = BackdropStudioMath.PreferredEditorWindowSize(
@@ -333,13 +387,20 @@ internal sealed partial class AnnotateWindow : Window
                 BorderBrush = col == activeColor ? Palette.BAccent : Palette.BStroke,
                 BorderThickness = new Thickness(col == activeColor ? 2.5 : 1),
             };
-            b.Click += (_, _) => { activeColor = col; RebuildInspector(); };
+            b.Click += (_, _) => { activeColor = col; SavePersistedToolDefaults(); RebuildInspector(); };
             colorRow.Children.Add(b);
         }
         rightInspector.Children.Add(colorRow);
 
         var widthSlider = new Slider { Minimum = 1, Maximum = 14, Value = activeStrokeWidth };
-        widthSlider.PropertyChanged += (_, e) => { if (e.Property == Slider.ValueProperty) activeStrokeWidth = (float)widthSlider.Value; };
+        widthSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Slider.ValueProperty)
+            {
+                activeStrokeWidth = (float)widthSlider.Value;
+                SavePersistedToolDefaults();
+            }
+        };
         rightInspector.Children.Add(widthSlider);
 
         // 样式快捷切换（虚线/箭头弯曲/打码样式/字体）
@@ -360,9 +421,9 @@ internal sealed partial class AnnotateWindow : Window
             b.Click += (_, _) => { click(); RebuildInspector(); };
             optRow.Children.Add(b);
         }
-        foreach (var p in Enum.GetValues<StrokePattern>()) Chip(p.ToString(), activePattern == p, () => activePattern = p);
-        foreach (var r in Enum.GetValues<RedactStyle>()) Chip(r.ToString(), activeRedact == r, () => activeRedact = r);
-        foreach (var c in Enum.GetValues<ArrowCurve>()) Chip($"Arrow:{c}", activeCurve == c, () => activeCurve = c);
+        foreach (var p in Enum.GetValues<StrokePattern>()) Chip(p.ToString(), activePattern == p, () => { activePattern = p; SavePersistedToolDefaults(); });
+        foreach (var r in Enum.GetValues<RedactStyle>()) Chip(r.ToString(), activeRedact == r, () => { activeRedact = r; SavePersistedToolDefaults(); });
+        foreach (var c in Enum.GetValues<ArrowCurve>()) Chip($"Arrow:{c}", activeCurve == c, () => { activeCurve = c; SavePersistedToolDefaults(); });
         rightInspector.Children.Add(optRow);
 
         // 开源中文字体选择器（默认霞鹜文楷）
