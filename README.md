@@ -18,20 +18,20 @@
 
 ---
 
-## Download (v0.6.14)
+## Download (v0.6.15)
 
 | Package | Arch | Size | Download |
 | :--- | :--- | :--- | :--- |
-| Debian / Ubuntu `.deb` | `x86_64` (`amd64`) | ~55 MB | [rockshot_0.6.14_amd64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.14/rockshot_0.6.14_amd64.deb) |
-| Debian / Ubuntu `.deb` | `arm64` (`aarch64`) | ~53 MB | [rockshot_0.6.14_arm64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.14/rockshot_0.6.14_arm64.deb) |
-| Portable `.tar.gz` | `x86_64` | ~69 MB | [rockshot-0.6.14-linux-x64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.14/rockshot-0.6.14-linux-x64.tar.gz) |
-| Portable `.tar.gz` | `arm64` | ~67 MB | [rockshot-0.6.14-linux-arm64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.14/rockshot-0.6.14-linux-arm64.tar.gz) |
-| Checksums | — | — | [SHA256SUMS.txt](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.14/SHA256SUMS.txt) |
+| Debian / Ubuntu `.deb` | `x86_64` (`amd64`) | ~55 MB | [rockshot_0.6.15_amd64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.15/rockshot_0.6.15_amd64.deb) |
+| Debian / Ubuntu `.deb` | `arm64` (`aarch64`) | ~53 MB | [rockshot_0.6.15_arm64.deb](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.15/rockshot_0.6.15_arm64.deb) |
+| Portable `.tar.gz` | `x86_64` | ~69 MB | [rockshot-0.6.15-linux-x64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.15/rockshot-0.6.15-linux-x64.tar.gz) |
+| Portable `.tar.gz` | `arm64` | ~67 MB | [rockshot-0.6.15-linux-arm64.tar.gz](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.15/rockshot-0.6.15-linux-arm64.tar.gz) |
+| Checksums | — | — | [SHA256SUMS.txt](https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.15/SHA256SUMS.txt) |
 
 ### Quick Install (Ubuntu / Debian)
 ```bash
-curl -LO https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.14/rockshot_0.6.14_amd64.deb
-sudo apt install ./rockshot_0.6.14_amd64.deb
+curl -LO https://github.com/joeseesun/rockshot-linux/releases/download/v0.6.15/rockshot_0.6.15_amd64.deb
+sudo apt install ./rockshot_0.6.15_amd64.deb
 ```
 
 Optional runtime tools for full X11/Wayland capture, offline OCR, and screen recording:
@@ -45,7 +45,8 @@ sudo apt install wl-clipboard grim wf-recorder tesseract-ocr tesseract-ocr-chi-s
 
 ---
 
-## Highlights (v0.6.14)
+## Highlights (v0.6.15)
+- **Unified Super Pin In-Place Annotation**: Press `A` (or click the pen button) on any pinned screenshot to open an attached floating toolbar reusing the main `AnnotateDocument`, `AnnotateRenderer`, and `AnnotateTextHandles` engine—including inline multiline `TextBox` with open-source CJK fonts, selection drag-move and text handle resize, shapes, curved arrows, pen/highlighter, real mosaic/blur/skeleton/solid redaction, spotlight, counters, undo/redo, and `Ctrl+E` handoff to the full editor—stored non-destructively beneath border beautify.
 - **Persisted Annotation Tool Defaults**: Stroke width, color, dash pattern, corner radius, blur intensity & style, font size, and arrow curve now persist across sessions in `config.toml` `[annotate]`, updating on toolbar changes and mouse-wheel adjustments with blur intensity isolated from stroke width.
 - **Freeze & Deadlock Fixes**: No more exit-time deadlock, 64KB pipe stalls during `ffmpeg`/`wf-recorder` recording, corrupted MP4s when stopping Wayland recordings (graceful `SIGINT` finalize), per-frame PNG round-trips while dragging annotations on 4K images, or unguarded concurrent X11 hotkey access; capture re-entry is guarded, OCR and secret storage run off the UI thread, clipboard search is debounced, and the annotate beautify sidebar opens by default (`annotate.show_sidebar_on_open = true`).
 - **Dual-Layer Mouse-Wheel Parameter Adjust & 4-Edge Text Box Resize**: Scroll directly over annotations (or pre-adjust tool defaults) to step stroke width, corner radius, blur intensity, spotlight opacity, counter size, font size, zoom, and watermark opacity; hold `Alt` or scroll horizontally for secondary corner radius/rotation with a transient cursor HUD (`annotate.scroll_wheel_adjust_enabled`). Text boxes now support dragging top/bottom edges for explicit min-height and left/right edges for wrapping width without corner-handle overlap.

@@ -394,14 +394,14 @@ internal sealed class AnnotateDocument
         });
     }
 
-    private Snapshot Capture() => new(
+    internal Snapshot Capture() => new(
         BaseImage.Copy(),
         Items.Select(i => i.Clone()).ToList(),
         CropRect,
         Background,
         Adjustments);
 
-    private void Restore(Snapshot s)
+    internal void Restore(Snapshot s)
     {
         BaseImage = s.BaseImage.Copy();
         Items = s.Items.Select(i => i.Clone()).ToList();
